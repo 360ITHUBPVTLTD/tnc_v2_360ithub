@@ -12,7 +12,12 @@ def _pct(p, a):
 
 
 @frappe.whitelist()
-def get_overview(batch=None, student=None, from_date=None, to_date=None):
+def get_overview(batch=None, student=None, from_date=None, to_date=None, all_time=0):
+	if cint(all_time) and (student or batch):
+		# from the first attendance day on record for this student / batch, up to today
+		first = frappe.get_all("Student Attendance", filters={k: v for k, v in (("student", student), ("batch", batch)) if v},
+			fields=["min(date) as d"])[0].d
+		from_date, to_date = first or nowdate(), nowdate()
 	from_date = getdate(from_date or get_first_day(nowdate()))
 	to_date = getdate(to_date or get_last_day(nowdate()))
 	from tnc_v2_360ithub.branding import institute_logo

@@ -4,13 +4,35 @@ frappe.pages["attendance-overview"].on_page_load = function (wrapper) {
 	const page = frappe.ui.make_app_page({ parent: wrapper, title: __("Student Attendance"), single_column: true });
 	const M = "tnc_v2_360ithub.attendance.overview.get_overview";
 	const esc = frappe.utils.escape_html;
-	const state = { batch: null, student: null, from: frappe.datetime.month_start(), to: frappe.datetime.month_end() };
+	const today = () => frappe.datetime.get_today();
+	// Period choices. "All Time" has no dates here: the server starts from the first attendance day on record.
+	const PERIODS = {
+		"Today": () => [today(), today()],
+		"Yesterday": () => { const y = frappe.datetime.add_days(today(), -1); return [y, y]; },
+		"This Week": () => [frappe.datetime.week_start(), frappe.datetime.week_end()],
+		"All Time": () => [null, null],
+		"Custom Date": () => [state.from || today(), state.to || today()],
+	};
+	const state = { batch: null, student: null, period: "Today", from: today(), to: today() };
 
 	const fBatch = page.add_field({ fieldname: "batch", label: __("Batch"), fieldtype: "Link", options: "Student Batch", change() { state.batch = fBatch.get_value(); state.student = null; fStudent.set_value(""); load(); } });
 	const fStudent = page.add_field({ fieldname: "student", label: __("Student"), fieldtype: "Link", options: "Student", change() { state.student = fStudent.get_value(); load(); } });
-	const fPeriod = page.add_field({ fieldname: "period", label: __("Period"), fieldtype: "DateRange", default: [state.from, state.to], change() {
-		const v = fPeriod.get_value(); if (v && v.length === 2 && v[0] && v[1]) { state.from = v[0]; state.to = v[1]; load(); }
+	const fPeriod = page.add_field({ fieldname: "period", label: __("Period"), fieldtype: "Select", options: Object.keys(PERIODS), default: state.period, change() {
+		const p = fPeriod.get_value() || "Today";
+		if (p === state.period) return;
+		const custom = p === "Custom Date";
+		if (!custom || !state.from) [state.from, state.to] = PERIODS[p]();  // Custom Date after All Time starts from today
+		state.period = p;
+		fCustom.$wrapper.toggle(custom);
+		if (custom) fCustom.set_value([state.from, state.to]);
+		load();
 	} });
+	const fCustom = page.add_field({ fieldname: "custom_period", label: __("From date to date"), fieldtype: "DateRange", change() {
+		if (state.period !== "Custom Date") return;
+		const v = fCustom.get_value();
+		if (v && v.length === 2 && v[0] && v[1] && (v[0] !== state.from || v[1] !== state.to)) { state.from = v[0]; state.to = v[1]; load(); }
+	} });
+	fCustom.$wrapper.hide();
 	page.add_inner_button(`${frappe.utils.icon("refresh", "sm")} ${__("Refresh")}`, () => load());
 	page.set_secondary_action(__("Reports"), () => frappe.set_route("query-report", "Student Attendance Summary"));
 	if (frappe.route_options) {
@@ -133,7 +155,8 @@ frappe.pages["attendance-overview"].on_page_load = function (wrapper) {
 		if (!state.batch && !state.student) {
 			$body.html(`<div class="card empty-state"><b>${__("Pick a batch or a student")}</b>${__("The batch view ranks students by attendance; the student view shows the calendar, subjects and every class.")}</div>`); return;
 		}
-		frappe.call({ method: M, args: { batch: state.batch, student: state.student, from_date: state.from, to_date: state.to } }).then((r) => {
+		if (state.period !== "Custom Date") [state.from, state.to] = PERIODS[state.period]();  // a page left open overnight still means today
+		frappe.call({ method: M, args: { batch: state.batch, student: state.student, from_date: state.from, to_date: state.to, all_time: state.period === "All Time" ? 1 : 0 } }).then((r) => {
 			const d = r.message || {};
 			$body.html(state.student ? renderStudent(d) : renderBatch(d));
 			$body.find("[data-att]").on("click", (e) => frappe.set_route("Form", "Student Attendance", $(e.currentTarget).attr("data-att")));
