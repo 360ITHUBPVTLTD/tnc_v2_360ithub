@@ -434,9 +434,16 @@ def set_entry_rule(link):
 	want = "RESTRICTED" if strict else "TRUSTED"
 	try:
 		headers = {"Authorization": f"Bearer {access_token()}", "Content-Type": "application/json"}
-		r = requests.patch(f"{MEET_SPACES_URL}/{m.group(1)}", headers=headers, params={"updateMask": "config.access_type"}, json={"config": {"accessType": want}}, timeout=60)
+		# Google reads a space by its meeting code but updates it only by its resource name
+		# ("spaces/xxxx"): a PATCH on the code answers 403 "Permission denied on resource MeetingSpace"
+		r = requests.get(f"{MEET_SPACES_URL}/{m.group(1)}", headers=headers, timeout=60)
 		if r.status_code >= 300:
 			raise Exception(r.text[:300])
+		space = r.json()
+		if (space.get("config") or {}).get("accessType") != want:
+			r = requests.patch(f"{MEET_SPACES_URL.rsplit('/', 1)[0]}/{space['name']}", headers=headers, params={"updateMask": "config.access_type"}, json={"config": {"accessType": want}}, timeout=60)
+			if r.status_code >= 300:
+				raise Exception(r.text[:300])
 		return _("Only registered students can join; others are refused.") if strict else _("Registered students join directly; others must ask to join.")
 	except Exception as ex:
 		frappe.log_error(title="Meet entry rule not applied", message=f"{link}\n{ex}")
