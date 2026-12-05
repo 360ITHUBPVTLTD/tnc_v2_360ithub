@@ -265,6 +265,10 @@ def sync(date=None, lookback_days=2):
 	if not s.get_password("meet_refresh_token", raise_exception=False):
 		return {"skipped": "not connected"}
 	from tnc_v2_360ithub.attendance.daily import build_day
+	try:
+		enforce_entry_rules()
+	except Exception:
+		frappe.log_error(title="Meet entry rule check failed", message=frappe.get_traceback())
 	now = now_datetime()
 	dates = [getdate(date)] if date else [getdate(add_days(nowdate(), -i)) for i in range(lookback_days + 1)]
 	done, errors = [], []
@@ -425,29 +429,51 @@ def set_entry_rule(link):
 	"""Apply TNC Settings "Online class entry" to a meeting. Google's default for a Workspace meeting
 	is TRUSTED: invited guests join directly, others knock. RESTRICTED: only invited can join at all.
 	Returns a short note for the user; a failure here is reported, not fatal (the link still works)."""
+	return _entry_rule(link)["note"]
+
+
+def _entry_rule(link):
+	"""Read the meeting's access type from Google and set it to the TNC Settings rule when it differs.
+	Returns {"ok", "changed", "found", "note"}. Google reads a space by its meeting code but updates it
+	only by its resource name ("spaces/xxxx"): a PATCH on the code answers 403 "Permission denied"."""
 	strict = (_settings().get("meet_entry") or "") == STRICT_ENTRY
+	want = "RESTRICTED" if strict else "TRUSTED"
+	ok_note = _("Only registered students can join; others are refused.") if strict else _("Registered students join directly; others must ask to join.")
 	# the Meet API names a space by the dashed meeting code from the link ("abc-defg-hij"), not the
 	# squashed form the audit log uses
 	m = re.search(r"([a-z]{3}-[a-z]{4}-[a-z]{3})", (link or "").lower())
 	if not m:
-		return _("Entry rule not applied (no meeting code in the link); Google's default applies: registered students join directly, others must ask.")
-	want = "RESTRICTED" if strict else "TRUSTED"
+		return {"ok": False, "changed": False, "found": None, "note": _("Entry rule not applied (no meeting code in the link); Google's default applies: registered students join directly, others must ask.")}
 	try:
 		headers = {"Authorization": f"Bearer {access_token()}", "Content-Type": "application/json"}
-		# Google reads a space by its meeting code but updates it only by its resource name
-		# ("spaces/xxxx"): a PATCH on the code answers 403 "Permission denied on resource MeetingSpace"
 		r = requests.get(f"{MEET_SPACES_URL}/{m.group(1)}", headers=headers, timeout=60)
 		if r.status_code >= 300:
 			raise Exception(r.text[:300])
 		space = r.json()
-		if (space.get("config") or {}).get("accessType") != want:
-			r = requests.patch(f"{MEET_SPACES_URL.rsplit('/', 1)[0]}/{space['name']}", headers=headers, params={"updateMask": "config.access_type"}, json={"config": {"accessType": want}}, timeout=60)
-			if r.status_code >= 300:
-				raise Exception(r.text[:300])
-		return _("Only registered students can join; others are refused.") if strict else _("Registered students join directly; others must ask to join.")
+		found = (space.get("config") or {}).get("accessType")
+		if found == want:
+			return {"ok": True, "changed": False, "found": found, "note": ok_note}
+		r = requests.patch(f"{MEET_SPACES_URL.rsplit('/', 1)[0]}/{space['name']}", headers=headers, params={"updateMask": "config.access_type"}, json={"config": {"accessType": want}}, timeout=60)
+		if r.status_code >= 300:
+			raise Exception(r.text[:300])
+		return {"ok": True, "changed": True, "found": found, "note": ok_note}
 	except Exception as ex:
 		frappe.log_error(title="Meet entry rule not applied", message=f"{link}\n{ex}")
-		return _("Entry rule not applied ({0}); Google's default applies: registered students join directly, others must ask.").format(str(ex)[:120])
+		return {"ok": False, "changed": False, "found": None, "note": _("Entry rule not applied ({0}); Google's default applies: registered students join directly, others must ask.").format(str(ex)[:120])}
+
+
+def enforce_entry_rules():
+	"""Every Meet sync (15 minutes): put each current system-made link back on the TNC Settings rule.
+	A host can switch a running call to "Open" from Host controls, and Google keeps that on the meeting
+	for the next class too; this undoes it and notes on the batch when it had to."""
+	fixed = []
+	for l in frappe.get_all("Batch Meet Link", filters={"current": 1, "event_id": ["!=", ""]}, fields=["name", "batch", "meet_link"]):
+		r = _entry_rule(l.meet_link)
+		frappe.db.set_value("Batch Meet Link", l.name, "error", None if r["ok"] else r["note"], update_modified=False)
+		if r["changed"]:
+			fixed.append(l.batch)
+			frappe.get_doc("Student Batch", l.batch).add_comment("Info", _("Google Meet {0} was found set to \"{1}\" (changed from inside the call) and put back to the TNC Settings rule: {2}").format(l.meet_link, _("open to anyone") if r["found"] == "OPEN" else r["found"], r["note"]))
+	return fixed
 
 
 def apply_entry_rule_all():
