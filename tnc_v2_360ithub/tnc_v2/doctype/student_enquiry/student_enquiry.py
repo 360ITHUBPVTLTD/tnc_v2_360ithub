@@ -1,5 +1,7 @@
 # Copyright (c) 2026, 360ITHub and contributors
 # For license information, please see license.txt
+import re
+
 import frappe
 from frappe import _
 from frappe.model.document import Document
@@ -11,6 +13,13 @@ class StudentEnquiry(Document):
 		if self.status in ("Converted", "Lost") or not self.mobile:
 			return
 		m = find_matches(self.mobile, exclude_enquiry=self.name)
+		if m["students"] and self.is_new():
+			# the person is already a student with a running enrolment: no second enquiry, and so no
+			# second conversion into the same batch by another counsellor (Chanchal Kumari, Dec 2026)
+			en = enrolled_students([s.name for s in m["students"]])
+			if en:
+				frappe.throw(_("{0} ({1}) with this mobile is already enrolled in {2} ({3}). A new enquiry is not saved. For another course, open the Student and enrol from there.").format(
+					en.student_name, frappe.utils.get_link_to_form("Student", en.student), en.batch, en.status), frappe.DuplicateEntryError, title=_("Already a student"))
 		if m["students"]:
 			st = m["students"][0]
 			frappe.msgprint(_("A student with this mobile already exists: {0} ({1}, {2}). If this is the same person, use Convert to Student and link them instead of creating a new student.").format(
@@ -105,14 +114,49 @@ def check_duplicates(mobile, exclude_enquiry=None):
 	return find_matches(mobile, exclude_enquiry)
 
 
+def enrolled_students(students):
+	"""The first running (Active / On Hold) enrolment among these students, or None."""
+	if not students:
+		return None
+	rows = frappe.get_all("Student Batch Enrollment", filters={"student": ["in", students], "docstatus": 1, "status": ["in", ["Active", "On Hold"]]},
+		fields=["name", "student", "student_name", "batch", "status"], order_by="creation asc", limit=1)
+	return rows[0] if rows else None
+
+
+def guard_second_student(enq):
+	"""A Student with this mobile already exists: nobody may create a second one, the enquiry is
+	linked to the existing student instead (TNC, 7 Dec 2026)."""
+	existing = find_matches(enq.mobile)["students"]
+	if existing:
+		st = existing[0]
+		frappe.throw(_("A student with mobile {0} already exists: {1} ({2}). Use \"Yes, link this student\". One mobile number can have only one student.").format(
+			enq.mobile, st.student_name, frappe.utils.get_link_to_form("Student", st.name)), frappe.DuplicateEntryError, title=_("Student already exists"))
+
+
 @frappe.whitelist()
+def has_real_name(name, mobile=None):
+	"""An enquiry may be saved with the mobile number standing in for the name; a Student may not.
+	A real name has at least one letter and is not the mobile number."""
+	name = (name or "").strip()
+	return bool(re.search(r"[A-Za-z\u0900-\u097F]", name)) and re.sub(r"\D", "", name) != re.sub(r"\D", "", mobile or "x")
+
+
+NAME_REQUIRED = "Please enter the student's name. A student cannot be created or admitted with only a mobile number (TNC, 3 Dec 2026)."
+
+
 def convert_to_student(enquiry, extra=None, link_student=None):
 	"""One action: create the Student from what the Enquiry already holds, link both,
 	mark the Enquiry Converted. `extra` may carry fields typed in the dialog
-	(date_of_birth, gender, aadhar_number, ...)."""
+	(student_name, date_of_birth, gender, aadhar_number, ...)."""
 	enq = frappe.get_doc("Student Enquiry", enquiry)
 	if enq.student and frappe.db.exists("Student", enq.student):
 		return enq.student
+	if isinstance(extra, str):
+		extra = frappe.parse_json(extra)
+	typed = ((extra or {}).get("student_name") or "").strip()
+	if typed and has_real_name(typed, enq.mobile) and typed != (enq.student_name or "").strip():
+		enq.db_set("student_name", typed, update_modified=False)  # the name typed at conversion goes on the enquiry too
+		enq.student_name = typed
 	if not enq.counsellor:
 		frappe.throw(_("Please set the Counsellor (sales person) on the enquiry before converting. It is needed for incentive calculation."))
 	if link_student:
@@ -124,12 +168,15 @@ def convert_to_student(enquiry, extra=None, link_student=None):
 			frappe.db.set_value("Student", link_student, "course_interested", enq.course_interested, update_modified=False)
 		if not frappe.db.get_value("Student", link_student, "enquiry"):
 			frappe.db.set_value("Student", link_student, "enquiry", enq.name, update_modified=False)
+		if not has_real_name(enq.student_name, enq.mobile):
+			enq.db_set("student_name", frappe.db.get_value("Student", link_student, "student_name"), update_modified=False)
 		enq.add_comment("Info", _("Linked to existing Student {0}").format(link_student))
 		return link_student
-	if isinstance(extra, str):
-		extra = frappe.parse_json(extra)
+	guard_second_student(enq)
 	from tnc_v2_360ithub.tnc_v2.doctype.admission_form.admission_form import apply_to_student, latest_form_for
 	form = latest_form_for(enq.name, enq.mobile)
+	if not form and not has_real_name(enq.student_name, enq.mobile):
+		frappe.throw(_(NAME_REQUIRED), title=_("Name required"))
 	if form:
 		# the student filled the admission form: it carries every detail and the consent
 		student = apply_to_student(form.name)

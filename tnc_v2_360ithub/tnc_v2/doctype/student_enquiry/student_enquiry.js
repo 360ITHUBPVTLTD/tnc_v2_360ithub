@@ -9,6 +9,12 @@ function tnc_hhmm(date, time) {
 }
 // tnc_style and tnc_link_button live in public/js/tnc_admissions.js (shared with the Student form)
 
+// the name on the enquiry, unless it is just the mobile number standing in for it (then empty, so the dialog asks)
+function real_name(frm) {
+	const n = (frm.doc.student_name || "").trim();
+	return /[A-Za-z\u0900-\u097F]/.test(n) && n.replace(/\D/g, "") !== (frm.doc.mobile || "").replace(/\D/g, "") ? n : "";
+}
+
 frappe.ui.form.on("Student Enquiry", {
 	setup(frm) {
 		// only batches a student can still join; completed batches are never offered
@@ -180,15 +186,13 @@ frappe.ui.form.on("Student Enquiry", {
 				title: __("Student already exists"),
 				fields: [{ fieldtype: "HTML", options: `<p>${__("A student with mobile {0} already exists:", [`<b>${frm.doc.mobile}</b>`])}</p>
 					<p style="padding:8px 12px;border-radius:6px;background:#dbeafe"><b>${s.student_name}</b> · ${s.name} · ${s.status}</p>
-					<p>${__("Is this the same person?")}</p>` }],
+					<p class="text-muted">${__("One mobile number can have only one student. Link this student; for a new batch use Enrol in Batch on the student.")}</p>` }],
 				primary_action_label: __("Yes, link this student"),
 				primary_action() {
 					frappe.call({ method: "tnc_v2_360ithub.tnc_v2.doctype.student_enquiry.student_enquiry.convert_to_student",
 						args: { enquiry: frm.doc.name, link_student: s.name }, freeze: true,
 						callback: (rr) => { d2.hide(); frappe.show_alert({ message: __("Linked to {0}", [rr.message]), indicator: "green" }); frappe.set_route("Form", "Student", rr.message); } });
 				},
-				secondary_action_label: __("No, create a new student"),
-				secondary_action() { d2.hide(); frm.trigger("convert_new"); },
 			});
 			d2.show();
 		});
@@ -197,7 +201,8 @@ frappe.ui.form.on("Student Enquiry", {
 		const d = new frappe.ui.Dialog({
 			title: __("Convert to Student"),
 			fields: [
-				{ fieldtype: "HTML", options: `<p class="text-muted">${__("Name, mobile, email, gender and city are copied from this enquiry. Add only what is new.")}</p>` },
+				{ fieldtype: "HTML", options: `<p class="text-muted">${__("Mobile, email, gender and city are copied from this enquiry. Add only what is new.")}</p>` },
+				{ fieldname: "student_name", fieldtype: "Data", label: __("Student Name"), reqd: 1, default: real_name(frm), description: __("Required: a student cannot be created with only a mobile number.") },
 				{ fieldname: "date_of_birth", fieldtype: "Date", label: __("Date of Birth") },
 				{ fieldname: "gender", fieldtype: "Select", label: __("Gender"), options: "\nMale\nFemale\nOther", default: frm.doc.gender },
 				{ fieldname: "aadhar_number", fieldtype: "Data", label: __("Aadhaar Number") },
@@ -292,6 +297,10 @@ frappe.ui.form.on("Student Enquiry", {
 			size: "extra-large",
 			fields: [
 				{ fieldname: "chips", fieldtype: "HTML" },
+				{ fieldtype: "Section Break", label: __("Student") },
+				{ fieldname: "student_name", fieldtype: "Data", label: __("Student Name"), reqd: 1, default: real_name(frm), description: __("Required: a student cannot be admitted with only a mobile number.") },
+				{ fieldtype: "Column Break" },
+				{ fieldname: "mobile_html", fieldtype: "HTML", options: `<div style="padding-top:26px"><span class="text-muted">${__("Mobile")}</span> <b>${frappe.utils.escape_html(frm.doc.mobile || "")}</b></div>` },
 				{ fieldtype: "Section Break", label: __("Batch and fee") },
 				{ fieldname: "batch", fieldtype: "Link", label: __("Batch"), options: "Student Batch", reqd: 1, default: frm.doc.batch_interested || undefined, get_query: () => ({ filters: { status: ["in", ["Upcoming", "Ongoing"]] } }), onchange: regenerate },
 				{ fieldname: "standard_fee", fieldtype: "Currency", label: __("Standard fee"), read_only: 1 },
@@ -325,12 +334,13 @@ frappe.ui.form.on("Student Enquiry", {
 			primary_action_label: __("Admit now"),
 			primary_action(v) {
 				if (st.busy || !st.plan) return;
+				if (!real_name({ doc: { student_name: v.student_name, mobile: frm.doc.mobile } })) { frappe.msgprint(__("Please enter the student's name. A student cannot be admitted with only a mobile number.")); return; }
 				if (v.discount_type && !(v.discount_reason || "").trim()) { frappe.msgprint(__("Please give the reason for the discount.")); return; }
 				if (st.plan.rows.some((r) => r.beyond_batch) && !v.confirm_beyond_batch) { frappe.msgprint(__("Some instalments fall after the batch ends. Tick 'I know, continue' or change the dates.")); return; }
 				const rows = rows_from_table();
 				if (!rows.length) { frappe.msgprint(__("Press Generate Instalments first.")); return; }
 				st.busy = true;
-				frappe.call({ method: A + "admit", args: { enquiry: frm.doc.name, link_student: st.link_student, batch: v.batch, discount_type: v.discount_type, discount_value: v.discount_value, discount_reason: v.discount_reason,
+				frappe.call({ method: A + "admit", args: { enquiry: frm.doc.name, link_student: st.link_student, batch: v.batch, extra: JSON.stringify({ student_name: v.student_name }), discount_type: v.discount_type, discount_value: v.discount_value, discount_reason: v.discount_reason,
 					gst_applicable: v.gst_applicable, number_of_installments: rows.length, installment_gap_days: v.installment_gap_days, first_due_date: v.first_due_date, send_form: d.fields_dict.chips.$wrapper.find(".send-form").is(":checked") ? 1 : 0,
 					confirm_beyond_batch: v.confirm_beyond_batch, installments: JSON.stringify(rows) }, freeze: true, freeze_message: __("Admitting...") }).then((res) => {
 					st.busy = false; d.hide(); const x = res.message;
@@ -375,8 +385,9 @@ frappe.ui.form.on("Student Enquiry", {
 			const show = () => { d.show(); recalc(); };
 			if (!dup.length) return show();
 			const s = dup[0];
-			frappe.confirm(`${__("A student with mobile {0} already exists:", [`<b>${p.mobile}</b>`])}<p style="padding:8px 12px;border-radius:6px;background:#dbeafe"><b>${s.student_name}</b> · ${s.name} · ${s.status}</p>${__("Admit this same person into a batch?")}`,
-				() => { st.link_student = s.name; show(); }, show);
+			// one mobile = one student: the admission goes on the existing student, no choice to make
+			frappe.msgprint(`${__("A student with mobile {0} already exists:", [`<b>${p.mobile}</b>`])}<p style="padding:8px 12px;border-radius:6px;background:#dbeafe"><b>${s.student_name}</b> · ${s.name} · ${s.status}</p>${__("This admission will be added to that student. One mobile number can have only one student.")}`, __("Existing student"));
+			st.link_student = s.name; show();
 		});
 	},
 });
