@@ -47,7 +47,23 @@ def preview(enquiry, batch=None):
 	from tnc_v2_360ithub.tnc_v2.doctype.student_enquiry.student_enquiry import find_matches
 	m = find_matches(enq.mobile)
 	out["duplicate_students"] = [s for s in m["students"] if s.name != enq.student]
+	# the person's running admissions (linked student or the existing one with this mobile): the
+	# dialog asks Yes/No before admitting them into another batch
+	who = enq.student or (out["duplicate_students"][0].name if out["duplicate_students"] else None)
+	out["running"] = _running_for(enquiry, who)
 	return out
+
+
+def _running_for(enquiry, link_student=None):
+	"""Running (Active / On Hold) admissions of this enquiry's person: the linked student, the one the
+	dialog links, or any Student with the same mobile."""
+	from tnc_v2_360ithub.tnc_v2.doctype.student_enquiry.student_enquiry import find_matches
+	enq = frappe.db.get_value("Student Enquiry", enquiry, ["student", "mobile"], as_dict=True)
+	who = set(x for x in (enq.student, link_student) if x) | set(x.name for x in find_matches(enq.mobile)["students"])
+	if not who:
+		return []
+	from tnc_v2_360ithub.tnc_v2.doctype.student_batch_enrollment.student_batch_enrollment import running_enrolments
+	return running_enrolments(list(who))
 
 
 def _draft_enrolment(enquiry, batch, number_of_installments, installment_gap_days, first_due_date, discount_type, discount_value, discount_reason, gst_applicable, installments=None):
@@ -136,6 +152,15 @@ def admit(enquiry, batch, number_of_installments=1, installment_gap_days=30, fir
 		extra = frappe.parse_json(extra)
 
 	# 1. the Student (reuses an existing one when the counsellor said so)
+	# Admit from an enquiry is for a NEW admission only. If this person (the linked student, or the
+	# existing student with this mobile) is still running in any batch, it is refused: another batch
+	# goes through Student > Enrol in Batch, which asks Yes/No (TNC, 8 Dec 2026). Checked before
+	# anything is created, so a refusal leaves the enquiry exactly as it was.
+	running = _running_for(enquiry, link_student)
+	if running:
+		r = running[0]
+		frappe.throw(_("{0} is already enrolled in {1} ({2}, {3}). A new admission from an enquiry is not allowed while a batch is running. For another batch, open the student {4} and use Enrol in Batch.").format(
+			r.student_name, r.batch, r.name, r.status, frappe.utils.get_link_to_form("Student", r.student)), title=_("Already enrolled"))
 	student = convert_to_student(enquiry, extra=extra, link_student=link_student)
 
 	# 2. the enrolment, generated instalments, submitted -> Sales Order

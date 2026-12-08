@@ -7,3 +7,4 @@
 tnc_v2_360ithub.patches.v1_0.remove_expense_claim_test_field
 tnc_v2_360ithub.patches.v1_0.enquiry_form_link_from_enquiry
 tnc_v2_360ithub.patches.v1_0.enquiry_college_passing_year
+tnc_v2_360ithub.patches.v1_0.drop_attendance_before_enrolment

@@ -47,15 +47,14 @@ frappe.ui.form.on("Student", {
 		}
 		if (!frm.is_new()) {
 			frm.add_custom_button(__("Enrol in Batch"), () => {
-				frappe.db.get_list("Student Batch Enrollment", { filters: { student: frm.doc.name, docstatus: 1, status: ["in", ["Active", "On Hold"]] },
-					fields: ["name", "batch", "course_name", "status"], limit: 20 }).then((rows) => {
-					const go = () => frappe.new_doc("Student Batch Enrollment", { student: frm.doc.name });
-					if (!rows.length) return go();
-					const list = rows.map((r) => `<li><b>${r.batch}</b> · ${r.course_name || ""} · ${r.status}</li>`).join("");
-					frappe.confirm(
-						`<p>${__("{0} is already enrolled in:", [`<b>${frm.doc.student_name}</b>`])}</p><ul>${list}</ul><p><b>${__("Enrol in another batch?")}</b></p>`,
-						go
-					);
+				// one running admission per person: while any batch is running, no new admission (TNC, 8 Dec 2026)
+				frappe.call({ method: "tnc_v2_360ithub.tnc_v2.doctype.student_batch_enrollment.student_batch_enrollment.running_for_student",
+					args: { student: frm.doc.name } }).then((r) => {
+					const rows = r.message || [];
+					if (!rows.length) return frappe.new_doc("Student Batch Enrollment", { student: frm.doc.name });
+					const list = rows.map((x) => `<li><b>${x.batch}</b> · ${x.name} · ${x.status}</li>`).join("");
+					frappe.msgprint({ title: __("Already enrolled"), indicator: "red",
+						message: `<p>${__("{0} is already enrolled in:", [`<b>${frm.doc.student_name}</b>`])}</p><ul>${list}</ul><p>${__("A new admission is not allowed while a batch is running. To move the student, first set that admission to Left or Completed.")}</p>` });
 				});
 			}).addClass("btn-primary");
 			frm.add_custom_button(__("Add Follow-up"), () => {

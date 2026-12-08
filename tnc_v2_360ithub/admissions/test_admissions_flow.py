@@ -130,10 +130,18 @@ def run_tests():
 		except frappe.ValidationError:
 			pass
 		batch2 = frappe.get_doc({"doctype": "Student Batch", "batch_name": "Parity Batch Online", "course": course.name, "mode": "Online", "status": "Ongoing", "starting_date": today(), "actual_ending_date": add_days(today(), 90)}).insert()
+		# one running admission per person (TNC, 8 Dec 2026): another batch is refused while one runs
+		try:
+			frappe.get_doc({"doctype": "Student Batch Enrollment", "student": student.name, "batch": batch2.name, "number_of_installments": 1}).insert()
+			raise AssertionError("a second batch while one is running must be blocked")
+		except frappe.ValidationError:
+			pass
+		# once the running admission is set to Left, the new batch is allowed (status put back for the checks below)
+		en.db_set("status", "Left")
 		en2 = frappe.get_doc({"doctype": "Student Batch Enrollment", "student": student.name, "batch": batch2.name, "number_of_installments": 1}).insert(); en2.submit()
+		en.db_set("status", "Active")
 		assert en2.sales_order and en2.sales_order != so.name, "second batch -> second Sales Order"
-		assert en2.enrollment_type == "Batch Change" and en2.previous_enrollment == en.name, "same course while active -> Batch Change linked to the active enrolment"
-		print("  - duplicate blocked; second batch gives its own Sales Order")
+		print("  - duplicate and second running batch blocked; after Left the new batch gives its own Sales Order")
 
 		# overview
 		ov = get_student_overview(student.name)

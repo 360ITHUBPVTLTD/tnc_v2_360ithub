@@ -10,7 +10,9 @@ from frappe.utils import today
 
 class StudentEnquiry(Document):
 	def warn_duplicate_mobile(self):
-		if self.status in ("Converted", "Lost") or not self.mobile:
+		# skip_duplicate_check: the funnel enquiry an admission form creates for a student it has
+		# just linked (it is converted straight away); every other enquiry goes through the checks
+		if self.status in ("Converted", "Lost") or not self.mobile or self.flags.skip_duplicate_check:
 			return
 		m = find_matches(self.mobile, exclude_enquiry=self.name)
 		if m["students"] and self.is_new():
@@ -111,15 +113,20 @@ def find_matches(mobile, exclude_enquiry=None):
 
 @frappe.whitelist()
 def check_duplicates(mobile, exclude_enquiry=None):
-	return find_matches(mobile, exclude_enquiry)
+	"""Students and open enquiries with this mobile; each student carries its running admissions
+	(Active / On Hold) so the form can refuse (enrolled) or ask Yes/No (finished or left)."""
+	m = find_matches(mobile, exclude_enquiry)
+	from tnc_v2_360ithub.tnc_v2.doctype.student_batch_enrollment.student_batch_enrollment import running_enrolments
+	for st in m["students"]:
+		st["running"] = running_enrolments([st.name])
+		st["last_batch"] = frappe.db.get_value("Student Batch Enrollment", {"student": st.name, "docstatus": 1}, "batch", order_by="creation desc")
+	return m
 
 
 def enrolled_students(students):
-	"""The first running (Active / On Hold) enrolment among these students, or None."""
-	if not students:
-		return None
-	rows = frappe.get_all("Student Batch Enrollment", filters={"student": ["in", students], "docstatus": 1, "status": ["in", ["Active", "On Hold"]]},
-		fields=["name", "student", "student_name", "batch", "status"], order_by="creation asc", limit=1)
+	"""The first running admission (Active / On Hold in a batch that is not Completed) of these students, or None."""
+	from tnc_v2_360ithub.tnc_v2.doctype.student_batch_enrollment.student_batch_enrollment import running_enrolments
+	rows = running_enrolments(students)
 	return rows[0] if rows else None
 
 
