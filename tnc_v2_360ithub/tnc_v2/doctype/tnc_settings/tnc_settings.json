@@ -4,25 +4,32 @@
  "doctype": "DocType",
  "engine": "InnoDB",
  "field_order": [
+  "tab_notifications",
   "notifications_section",
   "in_app_notifications_enabled",
   "fcm_enabled",
-  "column_break_n1",
+  "whatsapp_section",
   "whatsapp_provider",
   "whatsapp_instance",
   "reminders_section",
   "task_reminders_enabled",
-  "column_break_r1",
+  "cb_reminders",
   "reminder_cron_note",
+  "tab_teachers",
   "teachers_section",
   "teacher_timesheet_approval",
+  "penalties_section",
   "penalty_imposers",
   "penalty_approvers",
+  "cb_penalty",
   "penalty_account",
+  "teacher_payout_section",
+  "settlement_start_date",
   "document_institute_name",
+  "cb_payout",
   "send_weekly_report_card",
   "send_payment_receipt",
-  "settlement_start_date",
+  "tab_attendance",
   "student_attendance_section",
   "attendance_hold_after",
   "attendance_hold_count_by",
@@ -33,7 +40,7 @@
   "attendance_min_stay",
   "attendance_single_punch",
   "attendance_class_cover_pct",
-  "cb_att",
+  "cb_attendance",
   "attendance_parent_whatsapp",
   "attendance_parent_daily",
   "attendance_parent_number",
@@ -48,15 +55,15 @@
   "meet_refresh_token",
   "meet_last_sync",
   "meet_last_error",
-  "accounts_section",
-  "invoice_approvers",
+  "tab_admissions",
   "admissions_section",
   "admit_users",
   "overview_users",
   "demo_fee_section",
   "demo_fee_amount",
-  "cb_df",
+  "cb_demo",
   "demo_fee_adjust",
+  "tab_fees",
   "fees_section",
   "fee_hold_grace_days",
   "fee_hold_blocks_punch",
@@ -71,13 +78,21 @@
   "cb_fees2",
   "fee_msg_overdue",
   "fee_msg_hold",
-  "fee_msg_desk"
+  "fee_msg_desk",
+  "tab_accounts",
+  "accounts_section",
+  "invoice_approvers"
  ],
  "fields": [
   {
+   "fieldname": "tab_notifications",
+   "fieldtype": "Tab Break",
+   "label": "Notifications"
+  },
+  {
    "fieldname": "notifications_section",
    "fieldtype": "Section Break",
-   "label": "Task Notifications"
+   "label": "Task notifications (bell and mobile push)"
   },
   {
    "default": "1",
@@ -93,8 +108,10 @@
    "label": "Mobile push (FCM) notifications"
   },
   {
-   "fieldname": "column_break_n1",
-   "fieldtype": "Column Break"
+   "fieldname": "whatsapp_section",
+   "fieldtype": "Section Break",
+   "label": "WhatsApp provider",
+   "description": "Used for every WhatsApp message the system sends: tasks, attendance, fees, teachers."
   },
   {
    "default": "Disabled",
@@ -114,7 +131,7 @@
   {
    "fieldname": "reminders_section",
    "fieldtype": "Section Break",
-   "label": "Daily task reminder"
+   "label": "Daily task reminder on WhatsApp"
   },
   {
    "default": "0",
@@ -124,7 +141,7 @@
    "label": "Send 08:00 WhatsApp task digest"
   },
   {
-   "fieldname": "column_break_r1",
+   "fieldname": "cb_reminders",
    "fieldtype": "Column Break"
   },
   {
@@ -135,9 +152,14 @@
    "read_only": 1
   },
   {
+   "fieldname": "tab_teachers",
+   "fieldtype": "Tab Break",
+   "label": "Teachers & Timesheets"
+  },
+  {
    "fieldname": "teachers_section",
    "fieldtype": "Section Break",
-   "label": "Teachers"
+   "label": "Timesheet approval"
   },
   {
    "description": "Users who can approve or reject Teachers Timesheets and raise teacher invoices and payments. TNC Manager and Administrator always can.",
@@ -145,6 +167,11 @@
    "fieldtype": "Table MultiSelect",
    "label": "Timesheet approvers",
    "options": "Timesheet Approver"
+  },
+  {
+   "fieldname": "penalties_section",
+   "fieldtype": "Section Break",
+   "label": "Teacher penalties"
   },
   {
    "fieldname": "penalty_imposers",
@@ -161,6 +188,10 @@
    "description": "Users who approve or reject teacher penalties, on the web and in the app. Administrator always can. The person who imposed a penalty cannot approve it, except Administrator."
   },
   {
+   "fieldname": "cb_penalty",
+   "fieldtype": "Column Break"
+  },
+  {
    "fieldname": "penalty_account",
    "fieldtype": "Link",
    "label": "Penalty recovery account",
@@ -168,10 +199,25 @@
    "description": "Income account that receives recovered teacher penalties (for example an 'Indirect Income' account named by TNC Finance). Required before a payment can deduct a penalty."
   },
   {
+   "fieldname": "teacher_payout_section",
+   "fieldtype": "Section Break",
+   "label": "Teacher payouts and documents"
+  },
+  {
+   "fieldname": "settlement_start_date",
+   "fieldtype": "Date",
+   "label": "Settlement start date",
+   "description": "Weekly settlements count timesheets, penalties and payments from this date. Set it to the day teacher payouts start going through the system, so old timesheets paid outside it are not shown as owed."
+  },
+  {
    "fieldname": "document_institute_name",
    "fieldtype": "Data",
    "label": "Institute name on teacher documents",
    "description": "Printed at the top of the payment receipt and weekly statement. Logo, address, phone and email come from the Company and its address."
+  },
+  {
+   "fieldname": "cb_payout",
+   "fieldtype": "Column Break"
   },
   {
    "fieldname": "send_weekly_report_card",
@@ -188,15 +234,14 @@
    "description": "When a teacher is paid, a PDF receipt goes to the mobile number on the Teacher record."
   },
   {
-   "fieldname": "settlement_start_date",
-   "fieldtype": "Date",
-   "label": "Settlement start date",
-   "description": "Weekly settlements count timesheets, penalties and payments from this date. Set it to the day teacher payouts start going through the system, so old timesheets paid outside it are not shown as owed."
+   "fieldname": "tab_attendance",
+   "fieldtype": "Tab Break",
+   "label": "Student Attendance"
   },
   {
    "fieldname": "student_attendance_section",
    "fieldtype": "Section Break",
-   "label": "Student Attendance"
+   "label": "Attendance rules and Attendance Hold"
   },
   {
    "fieldname": "attendance_hold_after",
@@ -265,7 +310,7 @@
    "description": "Machine punches. Share of a class's time the student must have been in (between IN and OUT) to be Present for that class. Below it: Partial, counted as absent. Online batches use the Google Meet 'Present From' instead."
   },
   {
-   "fieldname": "cb_att",
+   "fieldname": "cb_attendance",
    "fieldtype": "Column Break"
   },
   {
@@ -292,7 +337,7 @@
   {
    "fieldname": "meet_section",
    "fieldtype": "Section Break",
-   "label": "Google Meet (online attendance)",
+   "label": "Google Meet (online batches)",
    "description": "Online attendance. Once connected, after each online class (timesheet row with From/To on a batch with a Meet link) the server reads who joined the meeting and writes IN/OUT punches."
   },
   {
@@ -311,7 +356,7 @@
    "fieldtype": "Int",
    "label": "Online: Present From (% of class time in the meeting)",
    "default": "75",
-   "description": "Total minutes in the meeting ÷ class minutes. At or above = Present, below but joined = Partial, never joined = Absent."
+   "description": "Total minutes in the meeting \u00f7 class minutes. At or above = Present, below but joined = Partial, never joined = Absent."
   },
   {
    "fieldname": "meet_entry",
@@ -357,21 +402,14 @@
    "read_only": 1
   },
   {
-   "fieldname": "accounts_section",
-   "fieldtype": "Section Break",
-   "label": "Accounts"
-  },
-  {
-   "fieldname": "invoice_approvers",
-   "fieldtype": "Table MultiSelect",
-   "label": "Purchase Invoice approvers",
-   "options": "Timesheet Approver",
-   "description": "Bills entered by hand (supplier bills, salary, rent...) must be approved by one of these users before they can be submitted. Administrator always can. Teacher payout invoices made from approved timesheets skip this. Leave empty to switch approval off."
+   "fieldname": "tab_admissions",
+   "fieldtype": "Tab Break",
+   "label": "Admissions & Demo"
   },
   {
    "fieldname": "admissions_section",
    "fieldtype": "Section Break",
-   "label": "Admissions"
+   "label": "Who can admit and who sees all enquiries"
   },
   {
    "fieldname": "admit_users",
@@ -390,7 +428,7 @@
   {
    "fieldname": "demo_fee_section",
    "fieldtype": "Section Break",
-   "label": "Demo Fee"
+   "label": "Demo fee"
   },
   {
    "default": "500",
@@ -399,7 +437,7 @@
    "label": "Demo Fee Amount"
   },
   {
-   "fieldname": "cb_df",
+   "fieldname": "cb_demo",
    "fieldtype": "Column Break"
   },
   {
@@ -409,9 +447,14 @@
    "label": "Deduct the paid demo fee from the course fee on admission"
   },
   {
+   "fieldname": "tab_fees",
+   "fieldtype": "Tab Break",
+   "label": "Fees"
+  },
+  {
    "fieldname": "fees_section",
    "fieldtype": "Section Break",
-   "label": "Fees · reminders and Fee Hold"
+   "label": "Fee reminders and Fee Hold"
   },
   {
    "fieldname": "fee_hold_grace_days",
@@ -462,7 +505,7 @@
   {
    "fieldname": "fee_messages_section",
    "fieldtype": "Section Break",
-   "label": "Fee message texts",
+   "label": "Fee message texts (WhatsApp)",
    "collapsible": 1,
    "description": "Placeholders: {student}, {batch}, {amount}, {due_date}, {days}, {term}, {institute}, {total_pending}."
   },
@@ -499,6 +542,23 @@
    "fieldtype": "Small Text",
    "label": "Front desk alert on punch",
    "default": "FEE HOLD: {student} ({batch}) just punched in. Rs {total_pending} pending, due {due_date}, {days} days overdue. Please stop the student at the desk."
+  },
+  {
+   "fieldname": "tab_accounts",
+   "fieldtype": "Tab Break",
+   "label": "Accounts"
+  },
+  {
+   "fieldname": "accounts_section",
+   "fieldtype": "Section Break",
+   "label": "Purchase invoice approval"
+  },
+  {
+   "fieldname": "invoice_approvers",
+   "fieldtype": "Table MultiSelect",
+   "label": "Purchase Invoice approvers",
+   "options": "Timesheet Approver",
+   "description": "Bills entered by hand (supplier bills, salary, rent...) must be approved by one of these users before they can be submitted. Administrator always can. Teacher payout invoices made from approved timesheets skip this. Leave empty to switch approval off."
   }
  ],
  "index_web_pages_for_search": 1,

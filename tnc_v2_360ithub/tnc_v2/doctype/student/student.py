@@ -29,10 +29,34 @@ class Student(Document):
 			frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Student Enquiry", "reference_name": enq,
 				"content": _("Student {0} was deleted; enquiry reopened as New.").format(self.name)}).insert(ignore_permissions=True)
 
+	def block_duplicate_mobile(self):
+		"""One student per mobile number, for every user and every way a student is made (conversion,
+		admission, the form, imports). The same person in another batch is a new enrolment on the
+		existing student, never a second student (TNC, 7 Dec 2026: Chanchal Kumari admitted twice).
+		Existing duplicates are left alone until they are cleaned up; only a new student or a changed
+		mobile is checked."""
+		digits = "".join(ch for ch in (self.mobile or "") if ch.isdigit())[-10:]
+		if len(digits) < 10:
+			return
+		other = frappe.db.sql("""select name, student_name, status from tabStudent
+			where right(regexp_replace(ifnull(mobile, ''), '[^0-9]', ''), 10) = %s and name != %s order by creation limit 1""",
+			(digits, self.name or ""), as_dict=True)
+		if other:
+			o = other[0]
+			frappe.throw(_("Mobile {0} already belongs to student {1} ({2}, {3}). One mobile number can have only one student: open that student and use Enrol in Batch for a new batch.").format(
+				self.mobile, o.student_name, frappe.utils.get_link_to_form("Student", o.name), o.status), frappe.DuplicateEntryError, title=_("Student already exists"))
+
 	def validate(self):
 		self.guard_hold_mirror()
 		if self.mobile:
 			self.mobile = self.mobile.strip()
+		from tnc_v2_360ithub.tnc_v2.doctype.student_enquiry.student_enquiry import NAME_REQUIRED, has_real_name
+		before = None if self.is_new() else self.get_doc_before_save()
+		if (self.is_new() or (before and (before.student_name or "").strip() != (self.student_name or "").strip())) and not has_real_name(self.student_name, self.mobile):
+			# new students and name edits need a real name; an old number-only record can still be edited (biometric ID, mobile...)
+			frappe.throw(_(NAME_REQUIRED), title=_("Name required"))
+		if self.is_new() or (before and (before.mobile or "") != (self.mobile or "")):
+			self.block_duplicate_mobile()
 		# one Google account per student: the Meet email falls back to the plain email, both kept tidy
 		# (Google compares addresses case-insensitively; our matching and guest list rely on lower-case)
 		self.email = (self.email or "").strip().lower() or None

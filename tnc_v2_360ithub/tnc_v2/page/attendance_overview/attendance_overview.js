@@ -111,8 +111,26 @@ frappe.pages["attendance-overview"].on_page_load = function (wrapper) {
 	// wide only for tables with many columns; the rest open at the normal dialog width
 	const popTable = (title, head, rows, wide = false) => {
 		const d = new frappe.ui.Dialog({ title, size: wide ? "extra-large" : "large", fields: [{ fieldtype: "HTML", fieldname: "body" }] });
-		d.fields_dict.body.$wrapper.html(`<style>.att-pop td, .att-pop th { border: 1px solid #94a3b8 !important; padding: 8px 10px !important; vertical-align: top; } .att-pop th { background: #e2e8f0; font-weight: 700; color: #0f172a; white-space: nowrap; } .att-pop thead th { position: sticky; top: 0; z-index: 3; box-shadow: 0 1px 0 #94a3b8, 0 -1px 0 #94a3b8; } .att-pop { margin: 0 !important; } .att-pop thead th::before { content: ''; position: absolute; left: -1px; right: -1px; top: -24px; height: 24px; background: #fff; } .att-pop td[rowspan] { background: #f8fafc; white-space: nowrap; } .att-pop tbody tr:nth-child(even) td { background: #fafafa; } .att-pop .nw { white-space: nowrap; } .att-pop a, .att-pop a.plink { color: #2563eb; text-decoration: underline; font-weight: 600; }</style><div style="max-height:75vh;overflow-y:auto;overflow-x:hidden"><table class="table table-bordered att-pop" style="font-size:13px;width:100%;margin:0"><thead><tr>${head.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.join("") || `<tr><td colspan="${head.length}" class="text-muted">${__("Nothing to show.")}</td></tr>`}</tbody></table></div>`);
+		d.fields_dict.body.$wrapper.html(`<style>.att-pop td, .att-pop th { border: 1px solid #94a3b8 !important; padding: 8px 10px !important; vertical-align: top; } .att-pop th { background: #e2e8f0; font-weight: 700; color: #0f172a; white-space: nowrap; } .att-pop thead th { position: sticky; top: 0; z-index: 3; box-shadow: 0 1px 0 #94a3b8, 0 -1px 0 #94a3b8; } .att-pop { margin: 0 !important; } .att-pop thead th::before { content: ''; position: absolute; left: -1px; right: -1px; top: -24px; height: 24px; background: #fff; } .att-pop td[rowspan] { background: #f8fafc; white-space: nowrap; } .att-pop tbody tr:nth-child(even) td { background: #fafafa; } .att-pop .nw { white-space: nowrap; } .att-pop a, .att-pop a.plink { color: #2563eb; text-decoration: underline; font-weight: 600; }</style><div class="att-pop-tools" style="display:flex;gap:12px;align-items:center;margin-bottom:10px"><input type="search" class="form-control att-pop-q" style="max-width:360px" placeholder="${__("Search by name or mobile number")}"><small class="text-muted"><span class="att-pop-n">${rows.length}</span> ${__("shown")}</small></div><div style="max-height:70vh;overflow-y:auto;overflow-x:hidden"><table class="table table-bordered att-pop" style="font-size:13px;width:100%;margin:0"><thead><tr>${head.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.join("") || `<tr><td colspan="${head.length}" class="text-muted">${__("Nothing to show.")}</td></tr>`}</tbody></table></div>`);
+		// search: rows grouped with a rowspan cell (one student over several rows) are shown or hidden together
+		const $w = d.fields_dict.body.$wrapper;
+		const groups = [];
+		$w.find("tbody tr").each(function () {
+			if (!groups.length || $(this).find("td[rowspan]").length) groups.push([]);
+			groups[groups.length - 1].push(this);
+		});
+		$w.find(".att-pop-q").on("input", function () {
+			const q = (this.value || "").toLowerCase().replace(/\s+/g, "");
+			let n = 0;
+			groups.forEach((g) => {
+				const hit = !q || g.some((tr) => tr.textContent.toLowerCase().replace(/\s+/g, "").includes(q));
+				g.forEach((tr) => { tr.style.display = hit ? "" : "none"; });
+				if (hit) n++;
+			});
+			$w.find(".att-pop-n").text(n);
+		});
 		d.show();
+		setTimeout(() => $w.find(".att-pop-q").trigger("focus"), 300);
 	};
 	const hhmm = (t) => { if (!t) return ""; const [h, m] = String(t).split(":"); const H = parseInt(h, 10); return `${H % 12 || 12}:${m} ${H < 12 ? "AM" : "PM"}`; };
 	const inout = (x) => x.in_time ? `${hhmm(x.in_time)}${x.out_time ? " – " + hhmm(x.out_time) : ""}` : "—";
@@ -205,10 +223,13 @@ frappe.pages["attendance-overview"].on_page_load = function (wrapper) {
 					if (which === "days") popTable(__("Class days"), [__("Date"), __("Subject"), __("Teacher"), __("Time"), __("Attendance")],
 						(d.class_days_detail || []).flatMap(x => x.classes.length ? x.classes.map((c, i) => `<tr>${i === 0 ? `<td rowspan="${x.classes.length}"><b style="white-space:nowrap">${frappe.datetime.str_to_user(x.date)}</b><br><small class="text-muted">${x.present}/${x.total} ${__("came")}</small></td>` : ""}<td>${esc(c.subject || "")}${c.chapter ? `<br><span class="chap">${esc(c.chapter)}</span>` : ""}</td><td class="nw">${esc(c.teacher_name || "")}</td><td class="nw">${hhmm(c.from_time)} – ${hhmm(c.to_time)}</td><td style="white-space:nowrap"><span style="color:#15803d;font-weight:700">${c.present} ${__("present")}</span>${c.partial ? ` · <span style="color:#b45309;font-weight:700">${c.partial} ${__("partial")}</span>` : ""} · <span style="color:#b91c1c;font-weight:700">${c.absent} ${__("absent")}</span></td></tr>`)
 							: [`<tr><td><b>${frappe.datetime.str_to_user(x.date)}</b></td><td colspan="3" class="text-muted">${__("day only, no class times")}</td><td>${x.present}/${x.total} ${__("came")}</td></tr>`]), true);
+					if (which === "tin" || which === "tout") { const rows = (d.today.rows || []).filter(r => which === "tin" ? r.in_time : r.out_time);
+						popTable(which === "tin" ? __("Checked IN today") : __("Checked OUT today"), [__("Student"), __("Mobile"), __("IN"), __("OUT"), __("Punches")],
+							rows.map(r => `<tr><td><a href="/app/student/${esc(r.student)}">${esc(r.student_name || r.student)}</a></td><td class="nw">${r.mobile ? `<a href="tel:${esc(r.mobile)}">${esc(r.mobile)}</a>` : "—"}</td><td class="nw">${hhmm(r.in_time) || "—"}</td><td class="nw">${hhmm(r.out_time) || `<span style="color:#b45309">${__("not yet")}</span>`}</td><td>${r.punches}</td></tr>`)); }
 					if (which === "low") popTable(__("Students below 75%"), [__("Student"), __("Attendance"), __("Days"), __("Classes"), __("Consecutive absences")],
-						d.students.filter(s => (s.classes ? s.class_pct : s.day_pct) < 75).map(s => `<tr><td><a href="/app/student/${esc(s.student)}">${esc(s.student_name)}</a></td><td>${bar(s.classes ? s.class_pct : s.day_pct)}</td><td>${s.present + s.late}/${s.days}</td><td>${s.classes ? `${s.classes_present}/${s.classes}` : "—"}</td><td>${s.consecutive_absences}</td></tr>`));
+						d.students.filter(s => (s.classes ? s.class_pct : s.day_pct) < 75).map(s => `<tr><td><a href="/app/student/${esc(s.student)}">${esc(s.student_name)}</a></td><td>${bar(s.classes ? s.class_pct : s.day_pct)}</td><td>${s.present + s.late}/${s.days}</td><td>${s.classes ? `${s.classes_present}/${s.classes}` : "—"}</td><td>${s.consecutive_absences || 0}</td></tr>`));
 					if (which === "hold") popTable(__("Students on Attendance Hold"), [__("Student"), __("Since"), __("Reason"), __("Consecutive absences")],
-						d.students.filter(s => s.enrol_status === "On Hold" && s.hold_type !== "Fee").map(s => `<tr><td><a href="/app/student/${esc(s.student)}">${esc(s.student_name)}</a><br><a href="/app/student/${esc(s.student)}" style="font-size:12px;font-weight:400">${__("Release Hold")}</a></td><td>${s.hold_on ? frappe.datetime.str_to_user(s.hold_on) : ""}</td><td>${esc(s.hold_reason || "")}</td><td>${s.consecutive_absences}</td></tr>`));
+						(d.held || []).map(s => `<tr><td><a href="/app/student/${esc(s.student)}">${esc(s.student_name)}</a><br><a href="/app/student/${esc(s.student)}" style="font-size:12px;font-weight:400">${__("Release Hold")}</a></td><td>${s.hold_on ? frappe.datetime.str_to_user(s.hold_on) : ""}</td><td>${esc(s.hold_reason || "")}</td><td>${s.consecutive_absences}</td></tr>`));
 				});
 				$body.find("#stu-q").on("input", (e) => { const q = e.target.value.toLowerCase(); $body.find("tr[data-student]").each((i, tr) => { tr.hidden = q && !$(tr).text().toLowerCase().includes(q); }); });
 			}
@@ -256,14 +277,18 @@ frappe.pages["attendance-overview"].on_page_load = function (wrapper) {
 				${kpi(d.students.filter(s => (s.classes ? s.class_pct : s.day_pct) < 75).length, __("Students below 75%"), "warn", "users", "low")}
 				${kpi(d.on_hold, __("Students on Attendance Hold"), d.on_hold ? "bad" : "good", "pause", "hold")}
 			</div>
+			${d.today ? `<div class="kpis" style="grid-template-columns: repeat(auto-fit, minmax(240px, 1fr))">
+				${kpi(d.today.in, __("Checked IN today") + `<br><small>${__("punched in on {0} · live from the machine", [frappe.datetime.str_to_user(d.today.date)])}</small>`, d.today.in ? "good" : "info", "clock", "tin")}
+				${kpi(d.today.out, __("Checked OUT today") + `<br><small>${__("{0} in and not yet out", [d.today.inside])}</small>`, "info", "check", "tout")}
+			</div>` : ""}
 			<div class="grid3">
 				<div class="card"><h6>${__("Students present, by class day")}</h6><div id="c-trend" class="chart"></div></div>
 				<div class="card"><h6 title="${__("% = students who attended the subject's classes ÷ students expected (less leave). Each student in each class counts once: 2 classes × 257 students = 514.")}">${__("By subject")} <small class="text-muted" style="text-transform:none;letter-spacing:0">${__("% of students who attended, lowest first")}</small></h6>${subjectList(d.subjects, true)}</div>
 				${donutCard(__("Student-days"), [(d.status_counts || {}).Present || 0, (d.status_counts || {}).Late || 0, (d.status_counts || {}).Partial || 0, (d.status_counts || {}).Absent || 0, (d.status_counts || {}).Leave || 0])}
 			</div>
 			${(d.single_punch || []).length ? `<div class="card" style="margin-bottom:14px"><h6>${__("One punch only")} <small class="text-muted" style="text-transform:none;letter-spacing:0">${__("{0} days · IN without OUT or OUT without IN · add the missing punch once the teacher confirms", [d.single_punch.length])}</small></h6>
-				<table class="table"><thead><tr><th>${__("Student")}</th><th>${__("Date")}</th><th>${__("Punch")}</th><th>${__("Status")}</th><th></th></tr></thead><tbody>
-				${d.single_punch.slice().reverse().map(x => { const inOnly = (x.note || "").startsWith("In only"); return `<tr class="row-link" data-att="${esc(x.name)}"><td><b>${esc(x.student_name)}</b></td><td>${frappe.datetime.str_to_user(x.date)}</td><td>${inOnly ? `${__("IN")} ${hhmm(x.in_time)} · <span style="color:#b45309">${__("no OUT")}</span>` : `<span style="color:#b45309">${__("no IN")}</span> · ${__("OUT")} ${hhmm(x.out_time)}`}</td><td>${pill(x.status)}</td><td><button class="btn btn-xs btn-default" data-addpunch data-student="${esc(x.student)}" data-name="${esc(x.student_name)}" data-date="${esc(x.date)}" data-dir="${inOnly ? "OUT" : "IN"}" data-time="${inOnly ? "" : "10:00:00"}">${__("Add {0} punch", [inOnly ? "OUT" : "IN"])}</button></td></tr>`; }).join("")}
+				<table class="table"><thead><tr><th>${__("Student")}</th><th>${__("Mobile")}</th><th>${__("Date")}</th><th>${__("Punch")}</th><th>${__("Status")}</th><th></th></tr></thead><tbody>
+				${d.single_punch.slice().reverse().map(x => { const inOnly = (x.note || "").startsWith("In only"); return `<tr class="row-link" data-att="${esc(x.name)}"><td><b>${esc(x.student_name)}</b></td><td class="nw">${x.mobile ? `<a href="tel:${esc(x.mobile)}" onclick="event.stopPropagation()">${esc(x.mobile)}</a>` : "—"}</td><td>${frappe.datetime.str_to_user(x.date)}</td><td>${inOnly ? `${__("IN")} ${hhmm(x.in_time)} · <span style="color:#b45309">${__("no OUT")}</span>` : `<span style="color:#b45309">${__("no IN")}</span> · ${__("OUT")} ${hhmm(x.out_time)}`}</td><td>${pill(x.status)}</td><td><button class="btn btn-xs btn-default" data-addpunch data-student="${esc(x.student)}" data-name="${esc(x.student_name)}" data-date="${esc(x.date)}" data-dir="${inOnly ? "OUT" : "IN"}" data-time="${inOnly ? "" : "10:00:00"}">${__("Add {0} punch", [inOnly ? "OUT" : "IN"])}</button></td></tr>`; }).join("")}
 				</tbody></table></div>` : ""}
 			<div class="card">
 				<div class="toolbar"><h6 style="margin:0">${__("Students")} <small class="text-muted" style="text-transform:none;letter-spacing:0">${__("lowest first · click a name")}</small></h6><input id="stu-q" type="search" placeholder="${__("Search student")}"></div>

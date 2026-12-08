@@ -113,6 +113,39 @@ frappe.ui.form.on("Student Enquiry", {
 		});
 		d.show();
 	},
+	validate(frm) {
+		// a new enquiry for a mobile that is already on file: refused when the student is enrolled or an
+		// enquiry is open (the server refuses too); a student who finished or left needs a deliberate Yes
+		if (!frm.is_new() || frm.__dup_confirmed || !frm.doc.mobile || frm.doc.mobile.replace(/\D/g, "").length < 10) return;
+		return frappe.call({ method: "tnc_v2_360ithub.tnc_v2.doctype.student_enquiry.student_enquiry.check_duplicates",
+			args: { mobile: frm.doc.mobile } }).then((r) => {
+			const m = r.message || {};
+			const open = (m.enquiries || [])[0];
+			const enrolled = (m.students || []).find((x) => (x.running || []).length);
+			const past = (m.students || [])[0];
+			if (open) {
+				frappe.validated = false;
+				frappe.msgprint({ title: __("Duplicate enquiry"), indicator: "red", message: __("An open enquiry with this mobile already exists: {0} ({1}, {2}). Open that enquiry and continue there.",
+					[`<a href="/app/student-enquiry/${open.name}"><b>${open.name}</b></a>`, open.student_name || "", open.status]) });
+				return;
+			}
+			if (enrolled) {
+				frappe.validated = false;
+				const list = enrolled.running.map((x) => `<b>${x.batch}</b> (${x.status})`).join(", ");
+				frappe.msgprint({ title: __("Already a student"), indicator: "red", message: __("{0} with this mobile is already enrolled in {1}. A new enquiry is not saved. For another course, open the student and use Enrol in Batch.",
+					[`<a href="/app/student/${enrolled.name}"><b>${enrolled.student_name}</b></a>`, list]) });
+				return;
+			}
+			if (past) {
+				frappe.validated = false;
+				frappe.confirm(
+					`<p>${__("This mobile already belongs to student {0} ({1}{2}).", [`<a href="/app/student/${past.name}"><b>${past.student_name}</b></a>`, past.status, past.last_batch ? ", " + __("last batch") + " " + past.last_batch : ""])}</p>
+					<p><b>${__("Create a new enquiry for a new course?")}</b></p>`,
+					() => { frm.__dup_confirmed = true; frm.save(); }
+				);
+			}
+		});
+	},
 	mobile(frm) {
 		if (!frm.doc.mobile || frm.doc.mobile.replace(/\D/g, "").length < 10) return;
 		frappe.call({ method: "tnc_v2_360ithub.tnc_v2.doctype.student_enquiry.student_enquiry.check_duplicates",
@@ -383,11 +416,24 @@ frappe.ui.form.on("Student Enquiry", {
 				${p.form_received ? "" : `<label class="adm-send"><input type="checkbox" class="send-form" checked> 💬 ${__("Send admission form on WhatsApp to get the student's details")}</label>`}</div>`);
 			const dup = p.duplicate_students || [];
 			const show = () => { d.show(); recalc(); };
-			if (!dup.length) return show();
+			const running = p.running || [];
+			if (!dup.length && !running.length) return show();
+			// one mobile = one student: the admission goes on the existing student. If that student is
+			// already running in a batch, admitting into another batch needs a deliberate Yes.
 			const s = dup[0];
-			// one mobile = one student: the admission goes on the existing student, no choice to make
-			frappe.msgprint(`${__("A student with mobile {0} already exists:", [`<b>${p.mobile}</b>`])}<p style="padding:8px 12px;border-radius:6px;background:#dbeafe"><b>${s.student_name}</b> · ${s.name} · ${s.status}</p>${__("This admission will be added to that student. One mobile number can have only one student.")}`, __("Existing student"));
-			st.link_student = s.name; show();
+			if (s) st.link_student = s.name;
+			const who = s ? `<p style="padding:8px 12px;border-radius:6px;background:#dbeafe"><b>${s.student_name}</b> · ${s.name} · ${s.status}</p>` : "";
+			if (!running.length) {
+				frappe.msgprint(`${__("A student with mobile {0} already exists:", [`<b>${p.mobile}</b>`])}${who}${__("This admission will be added to that student. One mobile number can have only one student.")}`, __("Existing student"));
+				return show();
+			}
+			// already running in a batch: no admission from an enquiry; another batch is done from the student
+			const list = running.map((r) => `<li><b>${r.batch}</b> · ${r.name} · ${r.status}</li>`).join("");
+			st.link_student = null;
+			frappe.msgprint({ title: __("Already enrolled"), indicator: "red", message:
+				`<p>${__("Mobile {0} is already a student and is enrolled in:", [`<b>${p.mobile}</b>`])}</p>${who}<ul>${list}</ul>
+				<p>${__("A new admission from an enquiry is not allowed while a batch is running.")}</p>
+				<p>${s ? __("For another batch, open the student {0} and use Enrol in Batch.", [`<a href="/app/student/${s.name}"><b>${s.name}</b></a>`]) : __("For another batch, open the student and use Enrol in Batch.")}</p>` });
 		});
 	},
 });

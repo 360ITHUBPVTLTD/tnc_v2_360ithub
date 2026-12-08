@@ -56,11 +56,23 @@ def get_overview(batch=None, counsellor=None, from_date=None, to_date=None):
 		filters["batch_interested"] = batch
 	if counsellor:
 		filters["counsellor"] = counsellor
-	if from_date and to_date:
+	ENQ_FIELDS = ["name", "student_name", "mobile", "status", "enquiry_date", "counsellor", "next_follow_up", "batch_interested", "course_interested",
+		"preferred_mode", "source", "converted_on", "lost_reason", "lost_on", "student", "creation"]
+	period = bool(from_date and to_date)
+	if period:
 		filters["enquiry_date"] = ["between", [getdate(from_date), getdate(to_date)]]
-	enquiries = frappe.get_all("Student Enquiry", filters=filters, order_by="enquiry_date desc, creation desc",
-		fields=["name", "student_name", "mobile", "status", "enquiry_date", "counsellor", "next_follow_up", "batch_interested", "course_interested",
-			"preferred_mode", "source", "converted_on", "lost_reason", "lost_on", "student", "creation"])
+	enquiries = frappe.get_all("Student Enquiry", filters=filters, order_by="enquiry_date desc, creation desc", fields=ENQ_FIELDS)
+	for e in enquiries:
+		e.in_period = True
+	if period:
+		# the day's work (TNC, 3 Dec 2026): with Today / Yesterday / a week chosen, follow-ups due today and
+		# overdue ones belong to older enquiries too. They are fetched as well and shown separately; the
+		# counts, charts and tables of the period stay about the period's enquiries only.
+		outside = dict(filters, status=["in", OPEN], name=["not in", [e.name for e in enquiries] or [""]])
+		outside.pop("enquiry_date", None)
+		for e in frappe.get_all("Student Enquiry", filters=outside, order_by="enquiry_date desc", fields=ENQ_FIELDS):
+			e.in_period = False
+			enquiries.append(e)
 	names = [e.name for e in enquiries]
 	today = getdate(nowdate())
 
@@ -111,17 +123,22 @@ def get_overview(batch=None, counsellor=None, from_date=None, to_date=None):
 			"demo_attended": dm["attended"] > 0 or e.status == "Demo Attended", "demos": dm["scheduled"],
 			"hot": e.status in OPEN and (dm["attended"] > 0 or e.status == "Demo Attended"),  # attended a demo, not yet admitted or lost
 			"days_open": date_diff(today, e.enquiry_date) if e.status in OPEN and e.enquiry_date else None,
+			"in_period": e.in_period,
 		})
 		# work order of the Remaining list (client video, 30 Oct): enquiries with a follow-up on top, soonest date first
 		# (overdue, today, upcoming), then the ones nobody has called yet, newest first; admitted and lost at the end
 		r = rows[-1]
 		r["work"] = (0 if due == "overdue" else 1 if due == "today" else 2 if due == "upcoming" else 3) if e.status in OPEN else 4 if e.status == "Converted" else 5
 		r["group"] = "followup" if r["work"] <= 2 else "fresh" if r["work"] == 3 else "closed"
+	# older enquiries are kept only when their follow-up is due today or overdue
+	rows = [r for r in rows if r["in_period"] or r["due"] in ("today", "overdue")]
 	rows.sort(key=lambda r: (r["work"], str(r["next_followup_on"] or "") if r["work"] <= 2 else ""))  # stable: newest enquiry first where dates tie
+	prows = [r for r in rows if r["in_period"]]  # the period's own enquiries: totals, charts, buckets
+	pnames = {r["name"] for r in prows}
 
 	def bucket(key, label_of):
 		out = {}
-		for r in rows:
+		for r in prows:
 			k = r[key] or ""
 			x = out.setdefault(k, {"key": k, "label": label_of(k), "total": 0, "open": 0, "demo": 0, "converted": 0, "lost": 0, "due_today": 0, "overdue": 0, "no_followup": 0})
 			x["total"] += 1
@@ -134,14 +151,14 @@ def get_overview(batch=None, counsellor=None, from_date=None, to_date=None):
 			x["rate"] = _rate(x["converted"], x["total"])
 		return sorted(out.values(), key=lambda x: (-x["total"], x["label"]))
 
-	status_counts = {k: sum(1 for r in rows if r["status"] == k) for k in ("New", "Demo Scheduled", "Demo Attended", "Converted", "Lost")}
-	total = len(rows)
+	status_counts = {k: sum(1 for r in prows if r["status"] == k) for k in ("New", "Demo Scheduled", "Demo Attended", "Converted", "Lost")}
+	total = len(prows)
 	converted = status_counts["Converted"]
 	# enquiries over time: by day when the span is short, by month otherwise
-	dates = [getdate(r["enquiry_date"]) for r in rows if r["enquiry_date"]]
+	dates = [getdate(r["enquiry_date"]) for r in prows if r["enquiry_date"]]
 	by_month = bool(dates) and date_diff(max(dates), min(dates)) > 62
 	trend = {}
-	for r in rows:
+	for r in prows:
 		if not r["enquiry_date"]:
 			continue
 		d = getdate(r["enquiry_date"])
@@ -164,7 +181,7 @@ def get_overview(batch=None, counsellor=None, from_date=None, to_date=None):
 				trend.setdefault(str(k), {"key": str(k), "total": 0, "converted": 0})
 				k = add_days(k, 1)
 	lost_reasons = {}
-	for r in rows:
+	for r in prows:
 		if r["status"] == "Lost":
 			lost_reasons[r["lost_reason"] or _("(no reason)")] = lost_reasons.get(r["lost_reason"] or _("(no reason)"), 0) + 1
 	b = frappe.db.get_value("Student Batch", batch, ["batch_name", "mode", "status", "seats"], as_dict=True) if batch else None
@@ -174,15 +191,17 @@ def get_overview(batch=None, counsellor=None, from_date=None, to_date=None):
 		"logo": institute_logo(), "manager": manager, "batch": dict(b, name=batch) if b else None, "counsellor": counsellor, "counsellor_name": user_names.get(counsellor) or (frappe.db.get_value("User", counsellor, "full_name") if counsellor else None),
 		"from_date": from_date or None, "to_date": to_date or None, "enrolled": enrolled,
 		"total": total, "converted": converted, "lost": status_counts["Lost"], "open": total - converted - status_counts["Lost"],
-		"demo_attended": sum(1 for r in rows if r["hot"]), "rate": _rate(converted, total),
-		"open_new": sum(1 for r in rows if r["status"] in OPEN and not r["hot"] and r["status"] != "Demo Scheduled"), "open_scheduled": sum(1 for r in rows if r["status"] == "Demo Scheduled" and not r["hot"]),
+		"demo_attended": sum(1 for r in prows if r["hot"]), "rate": _rate(converted, total),
+		"open_new": sum(1 for r in prows if r["status"] in OPEN and not r["hot"] and r["status"] != "Demo Scheduled"), "open_scheduled": sum(1 for r in prows if r["status"] == "Demo Scheduled" and not r["hot"]),
+		# due today / overdue: every open enquiry, not only the period's (the day's work)
 		"due_today": sum(1 for r in rows if r["due"] == "today"), "overdue": sum(1 for r in rows if r["due"] == "overdue"),
-		"upcoming": sum(1 for r in rows if r["due"] == "upcoming"),
-		"no_followup": sum(1 for r in rows if r["status"] in OPEN and not r["followups_done"] and not r["followups_open"]),
-		"followups_done": sum(r["followups_done"] for r in rows),
+		"due_outside": sum(1 for r in rows if not r["in_period"]),
+		"upcoming": sum(1 for r in prows if r["due"] == "upcoming"),
+		"no_followup": sum(1 for r in prows if r["status"] in OPEN and not r["followups_done"] and not r["followups_open"]),
+		"followups_done": sum(r["followups_done"] for r in prows),
 		"done_list": [{"name": f.name, "enquiry": f.reference_name, "student_name": enq_of.get(f.reference_name, {}).get("student_name"), "mobile": enq_of.get(f.reference_name, {}).get("mobile"),
 			"purpose": f.purpose, "followup_type": f.followup_type, "follow_up_date": f.follow_up_date, "notes": f.notes, "done_by": user_names.get(f.assigned_to) or f.assigned_to or ""}
-			for f in sorted((f for f in fups if f.status == "Closed"), key=lambda f: str(f.follow_up_date or ""), reverse=True)],
+			for f in sorted((f for f in fups if f.status == "Closed" and f.reference_name in pnames), key=lambda f: str(f.follow_up_date or ""), reverse=True)],
 		"status_counts": status_counts, "trend": sorted(trend.values(), key=lambda t: t["key"]), "trend_by_month": by_month,
 		"by_batch": bucket("batch", lambda k: batch_names.get(k) or k or _("(no batch)")),
 		"by_counsellor": bucket("counsellor", lambda k: user_names.get(k) or k or _("(no counsellor)")),

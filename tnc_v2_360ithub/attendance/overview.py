@@ -105,7 +105,10 @@ def batch_overview(batch, from_date, to_date):
 	b = frappe.db.get_value("Student Batch", batch, ["batch_name", "mode"], as_dict=True) or {}
 	enrolled = frappe.db.count("Student Batch Enrollment", {"batch": batch, "docstatus": 1, "status": ["in", ["Active", "On Hold"]]})
 	# status On Hold is the attendance (or manual) hold; a Fee Hold is a separate tick on the enrolment and is counted on Fee Overview
-	on_hold = frappe.db.count("Student Batch Enrollment", {"batch": batch, "docstatus": 1, "status": "On Hold"})
+	# the card and its list read the same enrolments, so a student with no attendance rows in the period still shows
+	held = frappe.get_all("Student Batch Enrollment", filters={"batch": batch, "docstatus": 1, "status": "On Hold"},
+		fields=["student", "student_name", "hold_type", "hold_on", "hold_reason", "consecutive_absences"], order_by="hold_on desc, student_name")
+	on_hold = len(held)
 	rows = sorted(by_student.values(), key=lambda s: (s["class_pct"] if s["classes"] else s["day_pct"], s["student_name"]))
 	# per class day: share of students present (day level)
 	per_day = {}
@@ -115,8 +118,11 @@ def batch_overview(batch, from_date, to_date):
 		x["present"] += 1 if d.status in ("Present", "Late") else 0
 	daily = [{"date": k, "pct": round(v["present"] / v["total"] * 100) if v["total"] else 0, "present": v["present"], "total": v["total"]} for k, v in sorted(per_day.items())]
 	status_counts = {k: sum(1 for d in days if d.status == k) for k in ("Present", "Late", "Partial", "Absent", "Leave")}
-	single_punch = [{"name": d.name, "student": d.student, "student_name": d.student_name, "date": str(d.date), "status": d.status, "in_time": d.in_time, "out_time": d.out_time, "note": d.note}
-		for d in days if (d.note or "").startswith(("In only", "Out only"))]
+	one = [d for d in days if (d.note or "").startswith(("In only", "Out only"))]
+	# the student's mobile, so the office can call from the table (TNC, 3 Dec 2026)
+	mobiles = dict(frappe.get_all("Student", filters={"name": ["in", list({d.student for d in one}) or [""]]}, fields=["name", "mobile"], as_list=True))
+	single_punch = [{"name": d.name, "student": d.student, "student_name": d.student_name, "mobile": mobiles.get(d.student), "date": str(d.date), "status": d.status, "in_time": d.in_time, "out_time": d.out_time, "note": d.note}
+		for d in one]
 	# per class day: which classes ran (one entry per subject + time), and how many came
 	day_detail = {}
 	for c in classes:
@@ -129,8 +135,29 @@ def batch_overview(batch, from_date, to_date):
 		day_detail[k].update({"present": v["present"], "total": v["total"]})
 	class_days_detail = [dict(v, classes=sorted(v["classes"].values(), key=lambda x: str(x["from_time"]))) for k, v in sorted(day_detail.items())]
 	return {
-		"batch": dict(b, name=batch), "from_date": from_date, "to_date": to_date, "enrolled": enrolled, "on_hold": on_hold,
+		"batch": dict(b, name=batch), "from_date": from_date, "to_date": to_date, "enrolled": enrolled, "on_hold": on_hold, "held": held, "today": today_punches(batch),
 		"class_days": len(class_dates), "classes_held": len({(date_of.get(c.parent), c.subject, str(c.from_time)) for c in classes}),
 		"students": rows, "subjects": _subject_table(classes), "daily": daily, "status_counts": status_counts, "class_days_detail": class_days_detail, "single_punch": single_punch,
 		"avg_pct": round(sum(s["day_pct"] for s in rows) / len(rows), 1) if rows else 0,
 	}
+
+
+def today_punches(batch):
+	"""Who is physically in today, straight from the punch log, before the teacher's timesheet marks
+	the day (TNC, 3 Dec 2026): students of the batch with an IN punch today, and of those, who has
+	punched OUT. Each student once, first IN and last OUT."""
+	today = nowdate()
+	students = frappe.get_all("Student Batch Enrollment", filters={"batch": batch, "docstatus": 1, "status": ["in", ["Active", "On Hold"]]}, pluck="student")
+	if not students:
+		return {"date": today, "in": 0, "out": 0, "inside": 0, "rows": []}
+	rows = frappe.db.sql("""select student, student_name, min(case when direction = 'IN' then punch_time end) in_time,
+			max(case when direction = 'OUT' then punch_time end) out_time, count(*) punches
+		from `tabStudent Punch Log` where student in %(students)s and punch_time between %(start)s and %(end)s
+		and ifnull(device_id, '') not like 'MEET:%%' group by student, student_name order by coalesce(min(case when direction = 'IN' then punch_time end), max(punch_time))""",
+		{"students": students, "start": f"{today} 00:00:00", "end": f"{today} 23:59:59"}, as_dict=True)
+	mobiles = dict(frappe.get_all("Student", filters={"name": ["in", [r.student for r in rows] or [""]]}, fields=["name", "mobile"], as_list=True))
+	for r in rows:
+		r.mobile = mobiles.get(r.student)
+		r.in_time, r.out_time = (str(r.in_time)[11:19] if r.in_time else None), (str(r.out_time)[11:19] if r.out_time else None)
+	return {"date": today, "in": sum(1 for r in rows if r.in_time), "out": sum(1 for r in rows if r.out_time),
+		"inside": sum(1 for r in rows if r.in_time and not r.out_time), "rows": rows}

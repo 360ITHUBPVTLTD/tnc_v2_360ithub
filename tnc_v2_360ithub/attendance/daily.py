@@ -323,6 +323,18 @@ def _remove_stale(date, batch_names, batch=None, student=None):
 	return removed
 
 
+def _before_enrolment(e, date):
+	"""True when `date` is before the student joined: no attendance row is written for such a day
+	(a rebuild of an old date, or a late timesheet, used to mark every current student Absent for
+	days before their admission, and those days fed the Attendance Hold). An existing row for
+	such a day is removed."""
+	if not e.get("enrollment_date") or getdate(date) >= getdate(e.enrollment_date):
+		return False
+	for name in frappe.get_all("Student Attendance", filters={"enrollment": e.name, "date": getdate(date)}, pluck="name"):
+		frappe.delete_doc("Student Attendance", name, ignore_permissions=True, force=True)
+	return True
+
+
 def build_day(date=None, batch=None, student=None, notify=True):
 	"""Build (or refresh) attendance of one date for every enrolment with a class that day.
 	`batch` / `student` narrow it. Returns counts."""
@@ -333,7 +345,10 @@ def build_day(date=None, batch=None, student=None, notify=True):
 		filters = dict(ENROLMENT_FILTERS, batch=b.name)
 		if student:
 			filters["student"] = student
-		for e in frappe.get_all("Student Batch Enrollment", filters=filters, fields=["name", "student", "student_name", "status", "fee_hold", "fee_hold_on"]):
+		for e in frappe.get_all("Student Batch Enrollment", filters=filters, fields=["name", "student", "student_name", "status", "fee_hold", "fee_hold_on", "enrollment_date"]):
+			if _before_enrolment(e, date):
+				counts.skipped += 1
+				continue
 			status = write_row(e, b, date, _punches(e.student, date, is_online(b)))
 			if status is None:
 				counts.skipped += 1
@@ -376,7 +391,9 @@ def on_punch(doc, method=None):
 	for b in batches_with_class(date):
 		if is_online(b) and not meet_ready(b, date):
 			continue
-		for e in frappe.get_all("Student Batch Enrollment", filters=dict(ENROLMENT_FILTERS, batch=b.name, student=doc.student), fields=["name", "student", "student_name", "status", "fee_hold", "fee_hold_on"]):
+		for e in frappe.get_all("Student Batch Enrollment", filters=dict(ENROLMENT_FILTERS, batch=b.name, student=doc.student), fields=["name", "student", "student_name", "status", "fee_hold", "fee_hold_on", "enrollment_date"]):
+			if _before_enrolment(e, date):
+				continue
 			write_row(e, b, date, _punches(e.student, date, is_online(b)))
 			update_hold(e.name, date, notify=False)
 
@@ -420,7 +437,13 @@ def consecutive_absences(enrolment, upto=None):
 	from tnc_v2_360ithub.admissions.fee_overview import FEE_NOTE
 	n = 0
 	by_classes = _settings().count_by == "Classes"
-	for r in frappe.get_all("Student Attendance", filters={"enrollment": enrolment},
+	e = frappe.db.get_value("Student Batch Enrollment", enrolment, ["enrollment_date", "hold_released_on"], as_dict=True) or {}
+	filters = {"enrollment": enrolment}
+	# days before the student joined, and days up to the last release of an Attendance Hold, never count
+	since = max((d for d in (e.get("enrollment_date"), e.get("hold_released_on") and add_days(e.hold_released_on, 1)) if d), default=None)
+	if since:
+		filters["date"] = [">=", getdate(since)]
+	for r in frappe.get_all("Student Attendance", filters=filters,
 			fields=["name", "status", "classes_held", "note"], order_by="date desc", limit=200):
 		if r.status in ("Leave", "Partial") or (r.note or "").startswith(FEE_NOTE):
 			break  # a Partial day (one punch only) or a Fee Hold day is not an absence and never feeds the hold
@@ -526,3 +549,24 @@ def notify_parent_hold(e, n):
 
 def _institute():
 	return frappe.db.get_single_value("TNC Settings", "document_institute_name") or frappe.defaults.get_global_default("company") or ""
+
+
+def release_all_attendance_holds(remarks=None):
+	"""One-off, agreed on the 3 Dec 2026 call: release every Attendance Hold so the count starts
+	afresh from today under the new threshold. No parent messages. Run on the site with
+	    bench --site <site> execute tnc_v2_360ithub.attendance.daily.release_all_attendance_holds
+	Fee Holds are untouched."""
+	remarks = remarks or _("Released by the office on {0}: attendance holds reset, the count starts afresh under the 7-day rule.").format(
+		frappe.format_value(getdate(nowdate()), {"fieldtype": "Date"}))
+	names = frappe.get_all("Student Batch Enrollment", filters={"docstatus": 1, "status": "On Hold", "hold_type": "Attendance"}, pluck="name")
+	for i, n in enumerate(names, 1):
+		e = frappe.get_doc("Student Batch Enrollment", n)
+		e.status = "Active"
+		e.remarks = f"{(e.remarks or '').strip()}\n{remarks}".strip()
+		e.flags.ignore_permissions = True
+		e.save()
+		if i % 50 == 0:
+			frappe.db.commit()
+	frappe.db.commit()
+	print(f"released {len(names)} attendance holds")
+	return len(names)

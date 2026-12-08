@@ -53,6 +53,10 @@ class StudentBatchEnrollment(Document):
 			if not (self.remarks or "").strip() or (self.remarks or "").strip() == (before.remarks or "").strip():
 				frappe.throw(_("Please write in Remarks why the hold is released."))
 			self.consecutive_absences = 0
+			if before.hold_type == "Attendance":
+				# the count starts afresh after a release; without this the next attendance run
+				# re-counted the same old Absent days and held the student again (TNC, 3 Dec 2026)
+				self.hold_released_on = nowdate()
 
 	def before_update_after_submit(self):
 		# status/hold edits on a submitted enrolment do not go through validate()
@@ -151,10 +155,17 @@ class StudentBatchEnrollment(Document):
 			self.previous_enrollment = self.previous_enrollment or done[0].name
 
 	def block_duplicate_ongoing(self):
-		dup = frappe.db.exists("Student Batch Enrollment", {"student": self.student, "batch": self.batch, "docstatus": 1,
-			"status": ["in", ["Active", "On Hold"]], "name": ["!=", self.name]})
-		if dup:
-			frappe.throw(_("{0} is already enrolled in {1} ({2})").format(self.student_name, self.batch, dup))
+		"""One running admission per person. While this student (or another Student with the same mobile)
+		is running in any batch, no new admission is saved: same batch or another, from any screen,
+		import or API. To move a student, first set the running admission to Left or Completed.
+		An amendment (the corrected copy of a cancelled admission) replaces it and is allowed."""
+		if self.amended_from:
+			return
+		running = running_enrolments(same_person(self.student), exclude=self.name)
+		if running:
+			r = running[0]
+			frappe.throw(_("{0} is already enrolled in {1} ({2}, {3}). A new admission is not allowed while a batch is running. To move the student, first set {2} to Left or Completed.").format(
+				r.student_name, r.batch, r.name, r.status), frappe.DuplicateEntryError, title=_("Already enrolled"))
 
 	# ---- submit: the Sales Order ---------------------------------------------
 	def on_submit(self):
@@ -242,13 +253,43 @@ class StudentBatchEnrollment(Document):
 		return so
 
 
+def same_person(student=None, mobile=None):
+	"""This student plus every other Student with the same mobile (the same person entered twice)."""
+	from tnc_v2_360ithub.tnc_v2.doctype.student_enquiry.student_enquiry import _normalize_mobile
+	key = _normalize_mobile(mobile or (frappe.db.get_value("Student", student, "mobile") if student else None))
+	names = [student] if student else []
+	if key:
+		names += frappe.db.sql_list("""select name from tabStudent
+			where right(regexp_replace(ifnull(mobile, ''), '[^0-9]', ''), 10) = %s""", key)
+	return list(dict.fromkeys(n for n in names if n))
+
+
+def running_enrolments(students, exclude=None):
+	"""Admissions that are still running: Active / On Hold, submitted, in a batch that is not Completed.
+	While one exists, nothing new is saved for that person anywhere (TNC, 8 Dec 2026)."""
+	if not students:
+		return []
+	return frappe.db.sql("""select e.name, e.student, e.student_name, e.batch, e.status from `tabStudent Batch Enrollment` e
+		join `tabStudent Batch` b on b.name = e.batch
+		where e.student in %(st)s and e.docstatus = 1 and e.status in ('Active', 'On Hold')
+		and ifnull(b.status, '') != 'Completed' and e.name != %(ex)s order by e.creation""",
+		{"st": tuple(students), "ex": exclude or ""}, as_dict=True)
+
+
+@frappe.whitelist()
+def running_for_student(student):
+	"""For Student > Enrol in Batch: this person's running admissions (empty = may enrol)."""
+	return running_enrolments(same_person(student))
+
+
 @frappe.whitelist()
 def active_enrolments(student, batch):
 	"""For the form when a batch is picked: what is this student already active in?
 	Returns same_batch (duplicate), same_course (batch change) and other (parallel course)."""
 	course = frappe.db.get_value("Student Batch", batch, "course")
-	rows = frappe.get_all("Student Batch Enrollment", filters={"student": student, "docstatus": 1, "status": ["in", ["Active", "On Hold"]]},
-		fields=["name", "batch", "course", "course_name", "status"])
+	rows = running_enrolments(same_person(student))
+	for r in rows:
+		r.course, r.course_name = frappe.db.get_value("Student Batch", r.batch, ["course", "course_name"]) or (None, None)
 	return {
 		"same_batch": next((r for r in rows if r.batch == batch), None),
 		"same_course": next((r for r in rows if r.course == course and r.batch != batch), None),

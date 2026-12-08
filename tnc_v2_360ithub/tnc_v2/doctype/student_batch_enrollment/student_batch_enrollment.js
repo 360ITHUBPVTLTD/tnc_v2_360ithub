@@ -61,6 +61,10 @@ frappe.ui.form.on("Student Batch Enrollment", {
 			}
 		});
 	},
+	student(frm) {
+		// picking the student after the batch runs the same checks (same batch refused, other batch Yes/No)
+		if (frm.doc.student && frm.doc.batch && frm.doc.docstatus === 0) frm.trigger("batch");
+	},
 	batch(frm) {
 		if (!frm.doc.batch) { frm.set_value({ batch_start: null, batch_end: null }); return; }
 		if (frm.doc.student && frm.doc.docstatus === 0) {
@@ -69,27 +73,13 @@ frappe.ui.form.on("Student Batch Enrollment", {
 				args: { student: frm.doc.student, batch: picked } }).then((r) => {
 				const a = r.message || {};
 				const who = `<b>${frm.doc.student_name || frm.doc.student}</b>`;
-				if (a.same_batch) {
+				// one running admission per person: while any batch is running, no new admission (TNC, 8 Dec 2026)
+				const running = [a.same_batch].concat(a.same_course ? [a.same_course] : [], a.other || []).filter(Boolean);
+				if (running.length && !frm.doc.amended_from) {
+					const list = running.map((o) => `<b>${o.batch}</b> (${o.name}, ${o.status})`).join(", ");
 					frappe.msgprint({ title: __("Already enrolled"), indicator: "red",
-						message: __("{0} is already active in {1} ({2}). Choose another batch.", [who, `<b>${a.same_batch.batch}</b>`, a.same_batch.name]) });
+						message: __("{0} is already enrolled in {1}. A new admission is not allowed while a batch is running. To move the student, first set that admission to Left or Completed.", [who, list]) });
 					frm.set_value("batch", null);
-					return;
-				}
-				if (a.same_course) {
-					frappe.confirm(
-						`<p>${__("{0} is already active in {1} of the same course.", [who, `<b>${a.same_course.batch}</b>`])}</p><p><b>${__("Is this a batch change?")}</b></p>`,
-						() => { frm.set_value({ enrollment_type: "Batch Change", previous_enrollment: a.same_course.name }); },
-						() => { frm.set_value("batch", null); }
-					);
-					return;
-				}
-				if (a.other && a.other.length) {
-					const list = a.other.map((o) => `<b>${o.batch}</b> (${o.course_name || o.course})`).join(", ");
-					frappe.confirm(
-						`<p>${__("{0} is already active in {1}.", [who, list])}</p><p><b>${__("Enrol in {0} as well?", [`<b>${picked}</b>`])}</b></p>`,
-						() => {},
-						() => { frm.set_value("batch", null); }
-					);
 				}
 			});
 		}

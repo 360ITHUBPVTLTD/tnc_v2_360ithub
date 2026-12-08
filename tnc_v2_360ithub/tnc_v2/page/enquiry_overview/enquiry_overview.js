@@ -18,15 +18,18 @@ frappe.pages["enquiry-overview"].on_page_load = function (wrapper) {
 		get_query: () => ({ query: "frappe.core.doctype.user.user.user_query", filters: { ignore_user_type: 1 } }) });
 	fCoun.$wrapper.toggle(manager);
 	if (!manager) frappe.xcall("tnc_v2_360ithub.admissions.enquiry_overview.sees_all").then(v => { if (v) { manager = true; fCoun.$wrapper.show(); } });
-	const SPANS = { "": __("Lifetime"), week: __("This week"), month: __("This month"), m3: __("Last 3 months"), m6: __("Last 6 months"), custom: __("Custom dates") };
+	// opens on Today (TNC, 3 Dec 2026): today's enquiries plus the follow-ups due today and the overdue ones
+	const SPANS = { today: __("Today"), yesterday: __("Yesterday"), week: __("This week"), month: __("This month"), m3: __("Last 3 months"), m6: __("Last 6 months"), "": __("Lifetime"), custom: __("Custom dates") };
 	const fSpan = page.add_field({ fieldname: "span", label: __("Enquiry date"), fieldtype: "Select", options: Object.keys(SPANS).map(k => ({ value: k, label: SPANS[k] })), change() {
 		const k = fSpan.get_value() || "", today = frappe.datetime.get_today();
 		fPeriod.$wrapper.toggle(k === "custom");
 		if (k === "custom") { fromRange(); return; }
-		state.from = k === "week" ? frappe.datetime.week_start() : k === "month" ? frappe.datetime.month_start() : k === "m3" ? frappe.datetime.add_months(today, -3) : k === "m6" ? frappe.datetime.add_months(today, -6) : null;
-		state.to = state.from ? today : null;
+		state.from = k === "today" ? today : k === "yesterday" ? frappe.datetime.add_days(today, -1) : k === "week" ? frappe.datetime.week_start() : k === "month" ? frappe.datetime.month_start() : k === "m3" ? frappe.datetime.add_months(today, -3) : k === "m6" ? frappe.datetime.add_months(today, -6) : null;
+		state.to = k === "yesterday" ? state.from : state.from ? today : null;
 		load();
 	} });
+	state.from = state.to = frappe.datetime.get_today();
+	fSpan.$input.val("today");  // shown as Today from the start; set without firing change (the body is built later)
 	const fromRange = () => {
 		const v = fPeriod.get_value();
 		if (v && v.length === 2 && v[0] && v[1]) { state.from = v[0]; state.to = v[1]; } else { state.from = state.to = null; }
@@ -281,7 +284,8 @@ frappe.pages["enquiry-overview"].on_page_load = function (wrapper) {
 			d.batch ? `${esc(d.batch.mode || "")} · ${esc(d.batch.status || "")}${d.enrolled != null ? ` · ${d.enrolled} ${__("enrolled")}${d.batch.seats ? ` / ${d.batch.seats} ${__("seats")}` : ""}` : ""}` : "",
 			d.counsellor && (d.batch || !d.manager) ? `${__("Counsellor")}: ${esc(d.counsellor_name || d.counsellor)}` : "",
 			!d.batch && !d.counsellor ? __("every batch and counsellor") : "",
-			d.from_date ? `${__("enquired")} ${dUser(d.from_date)} – ${dUser(d.to_date)}` : __("all time"),
+			d.from_date ? (d.from_date === d.to_date ? `${__("enquired on")} ${dUser(d.from_date)}` : `${__("enquired")} ${dUser(d.from_date)} – ${dUser(d.to_date)}`) : __("all time"),
+			d.from_date && d.due_outside ? __("{0} follow-ups due today or overdue from earlier enquiries are included below", [d.due_outside]) : "",
 		].filter(Boolean).join(" · ");
 		const attn = d.overdue + d.due_today, sc = d.status_counts || {};
 		const work = (pop, label, n, c) => `<div class="work-row${pop ? " pop" : ""}"${pop ? ` data-pop="${pop}"` : ""}><span class="work-label">${label}</span><span class="count ${c}">${n}</span>${pop ? `<span class="chev">${ICONS.chev}</span>` : `<span class="chev" style="visibility:hidden">${ICONS.chev}</span>`}</div>`;
@@ -326,7 +330,7 @@ frappe.pages["enquiry-overview"].on_page_load = function (wrapper) {
 					<div class="seg">${seg("open", __("Remaining"), d.open)}${seg("due", __("Due / overdue"), d.due_today + d.overdue)}${seg("Demo Attended", __("Hot leads"), d.demo_attended)}${seg("Converted", __("Converted"), d.converted)}${seg("Lost", __("Lost"), d.lost)}${seg("all", __("All"), d.total)}</div>
 					<input id="enq-q" type="search" placeholder="${__("Search name, mobile, counsellor")}"></div>
 				<div class="scroll"><table class="table"><thead><tr><th>${__("Enquiry")}</th><th>${__("Date")}</th>${d.batch ? "" : `<th>${__("Batch")}</th>`}<th title="${__("Remaining = New, Demo Scheduled or Demo Attended")}">${__("Status")}</th><th>${__("Counsellor")}</th><th class="c" title="${__("Follow-ups done so far · open ones")}">${__("Follow-ups")}</th><th>${__("Last call")}</th><th>${__("Next follow-up")}</th><th>${__("Source")}</th><th></th></tr></thead><tbody>
-				${grouped(d.enquiries, d.batch ? 9 : 10, r => `<tr class="row-link ${r.group}" data-enq="${esc(r.name)}" data-status="${esc(r.status)}" data-due="${esc(r.due || "")}" data-grp="${r.group}"><td>${enqLink(r)}</td><td class="nw">${dUser(r.enquiry_date)}${r.days_open != null && r.days_open > 0 ? `<br><small class="mini">${__("{0} days open", [r.days_open])}</small>` : ""}</td>${d.batch ? "" : `<td>${esc(r.batch_name)}</td>`}<td>${pill(r.status)}${r.status === "Lost" && r.lost_reason ? `<br><small class="mini">${esc(r.lost_reason)}</small>` : ""}</td><td>${esc(r.counsellor_name)}</td><td class="c"><a href="/app/student-follow-up?reference_name=${encodeURIComponent(r.name)}&status=Closed" title="${__("Completed follow-ups of this enquiry")}">${n(r.followups_done, "info")}</a>${r.followups_open ? ` <small class="mini">· <a href="${r.next_followup ? `/app/student-follow-up/${esc(r.next_followup)}` : `/app/student-follow-up?reference_name=${encodeURIComponent(r.name)}&status=Open`}" title="${__("Open the pending follow-up")}">${r.followups_open} ${__("open")}</a></small>` : ""}</td><td>${r.last_followup_on ? `<span class="nw">${dUser(r.last_followup_on)}</span>${r.last_followup_notes ? `<br><small class="notes">${esc(r.last_followup_notes.slice(0, 90))}${r.last_followup_notes.length > 90 ? "…" : ""}</small>` : ""}` : `<span class="due none">—</span>`}</td><td>${nextCell(r)}</td><td class="mini">${esc(r.source || "")}</td><td>${callBtn(r)}</td></tr>`).join("") || `<tr><td colspan="10" class="text-muted">${__("No enquiries match. Create one with New Enquiry, or widen the filters.")}</td></tr>`}
+				${grouped(d.enquiries, d.batch ? 9 : 10, r => `<tr class="row-link ${r.group}" data-enq="${esc(r.name)}" data-status="${esc(r.status)}" data-due="${esc(r.due || "")}" data-grp="${r.group}"><td>${enqLink(r)}${r.in_period === false ? `<br><small class="mini" style="color:#b45309">${__("earlier enquiry · follow-up due")}</small>` : ""}</td><td class="nw">${dUser(r.enquiry_date)}${r.days_open != null && r.days_open > 0 ? `<br><small class="mini">${__("{0} days open", [r.days_open])}</small>` : ""}</td>${d.batch ? "" : `<td>${esc(r.batch_name)}</td>`}<td>${pill(r.status)}${r.status === "Lost" && r.lost_reason ? `<br><small class="mini">${esc(r.lost_reason)}</small>` : ""}</td><td>${esc(r.counsellor_name)}</td><td class="c"><a href="/app/student-follow-up?reference_name=${encodeURIComponent(r.name)}&status=Closed" title="${__("Completed follow-ups of this enquiry")}">${n(r.followups_done, "info")}</a>${r.followups_open ? ` <small class="mini">· <a href="${r.next_followup ? `/app/student-follow-up/${esc(r.next_followup)}` : `/app/student-follow-up?reference_name=${encodeURIComponent(r.name)}&status=Open`}" title="${__("Open the pending follow-up")}">${r.followups_open} ${__("open")}</a></small>` : ""}</td><td>${r.last_followup_on ? `<span class="nw">${dUser(r.last_followup_on)}</span>${r.last_followup_notes ? `<br><small class="notes">${esc(r.last_followup_notes.slice(0, 90))}${r.last_followup_notes.length > 90 ? "…" : ""}</small>` : ""}` : `<span class="due none">—</span>`}</td><td>${nextCell(r)}</td><td class="mini">${esc(r.source || "")}</td><td>${callBtn(r)}</td></tr>`).join("") || `<tr><td colspan="10" class="text-muted">${__("No enquiries match. Create one with New Enquiry, or widen the filters.")}</td></tr>`}
 				</tbody></table></div>
 			</div>`;
 	}
