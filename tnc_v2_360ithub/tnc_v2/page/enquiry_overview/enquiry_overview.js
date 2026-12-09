@@ -244,17 +244,19 @@ frappe.pages["enquiry-overview"].on_page_load = function (wrapper) {
 			if (fCoun) $body.find("[data-coun]").on("click", (e) => { state.counsellor = $(e.currentTarget).attr("data-coun"); fCoun.set_value(state.counsellor); load(); });
 			const open = (x) => ["New", "Demo Scheduled", "Demo Attended"].includes(x.status);
 			$body.find("[data-pop]").on("click", (e) => {
-				const which = $(e.currentTarget).attr("data-pop"), E = d.enquiries;
+				// each list matches its card: the period's own enquiries (P); only due today / overdue also
+				// take older enquiries whose follow-up falls due now (E), as their cards do
+				const which = $(e.currentTarget).attr("data-pop"), E = d.enquiries, P = E.filter(x => x.in_period !== false);
 				const lists = {
-					all: [__("All enquiries"), E],
-					open: [__("Remaining (not yet admitted, not lost)"), E.filter(open)],
-					demo: [__("Demo attended, not yet admitted · hot leads"), E.filter(x => x.hot)],
-					converted: [__("Converted to admission"), E.filter(x => x.status === "Converted")],
-					lost: [__("Lost"), E.filter(x => x.status === "Lost")],
+					all: [__("All enquiries"), P],
+					open: [__("Remaining (not yet admitted, not lost)"), P.filter(open)],
+					demo: [__("Demo attended, not yet admitted · hot leads"), P.filter(x => x.hot)],
+					converted: [__("Converted to admission"), P.filter(x => x.status === "Converted")],
+					lost: [__("Lost"), P.filter(x => x.status === "Lost")],
 					today: [__("Follow-ups due today"), E.filter(x => x.due === "today")],
 					overdue: [__("Overdue follow-ups"), E.filter(x => x.due === "overdue")],
-					upcoming: [__("Upcoming follow-ups"), E.filter(x => x.due === "upcoming")],
-					none: [__("Open enquiries with no follow-up yet"), E.filter(x => open(x) && !x.followups_done && !x.followups_open)],
+					upcoming: [__("Upcoming follow-ups"), P.filter(x => x.due === "upcoming")],
+					none: [__("Open enquiries with no follow-up yet"), P.filter(x => open(x) && !x.followups_done && !x.followups_open)],
 				};
 				if (which === "done") return popTable(__("Follow-ups done"), [__("Enquiry"), __("Date"), __("Purpose"), __("How"), __("By"), __("What was said")],
 					(d.done_list || []).map(f => `<tr><td><a href="/app/student-enquiry/${esc(f.enquiry)}"><b>${esc(f.student_name || f.mobile || f.enquiry)}</b></a><br><small class="text-muted">${esc(f.mobile || "")}</small></td><td class="nw"><a href="/app/student-follow-up/${esc(f.name)}" title="${__("Open the follow-up")}">${dUser(f.follow_up_date)}</a></td><td class="nw">${esc(f.purpose || "")}</td><td class="nw">${esc(f.followup_type || "")}</td><td class="nw">${esc(f.done_by)}</td><td class="notes" style="max-width:360px">${esc(f.notes || "")}</td></tr>`), true);
