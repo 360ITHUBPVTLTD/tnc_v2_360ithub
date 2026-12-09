@@ -135,29 +135,33 @@ def batch_overview(batch, from_date, to_date):
 		day_detail[k].update({"present": v["present"], "total": v["total"]})
 	class_days_detail = [dict(v, classes=sorted(v["classes"].values(), key=lambda x: str(x["from_time"]))) for k, v in sorted(day_detail.items())]
 	return {
-		"batch": dict(b, name=batch), "from_date": from_date, "to_date": to_date, "enrolled": enrolled, "on_hold": on_hold, "held": held, "today": today_punches(batch),
+		"batch": dict(b, name=batch), "from_date": from_date, "to_date": to_date, "enrolled": enrolled, "on_hold": on_hold, "held": held, "today": today_punches(batch, from_date, to_date),
 		"class_days": len(class_dates), "classes_held": len({(date_of.get(c.parent), c.subject, str(c.from_time)) for c in classes}),
 		"students": rows, "subjects": _subject_table(classes), "daily": daily, "status_counts": status_counts, "class_days_detail": class_days_detail, "single_punch": single_punch,
 		"avg_pct": round(sum(s["day_pct"] for s in rows) / len(rows), 1) if rows else 0,
 	}
 
 
-def today_punches(batch):
-	"""Who is physically in today, straight from the punch log, before the teacher's timesheet marks
-	the day (TNC, 3 Dec 2026): students of the batch with an IN punch today, and of those, who has
-	punched OUT. Each student once, first IN and last OUT."""
+def today_punches(batch, from_date=None, to_date=None):
+	"""Who punched, straight from the punch log, before the teacher's timesheet marks the day (TNC, 3 Dec
+	2026). Follows the dates chosen on the page (TNC, 8 Dec 2026); with no dates, today. One row per
+	student per day: first IN and last OUT of that day."""
 	today = nowdate()
+	start, end = str(getdate(from_date or today)), str(getdate(to_date or from_date or today))
+	empty = {"date": today, "from_date": start, "to_date": end, "is_today": start == end == today, "in": 0, "out": 0, "inside": 0, "rows": []}
 	students = frappe.get_all("Student Batch Enrollment", filters={"batch": batch, "docstatus": 1, "status": ["in", ["Active", "On Hold"]]}, pluck="student")
 	if not students:
-		return {"date": today, "in": 0, "out": 0, "inside": 0, "rows": []}
-	rows = frappe.db.sql("""select student, student_name, min(case when direction = 'IN' then punch_time end) in_time,
+		return empty
+	rows = frappe.db.sql("""select student, student_name, date(punch_time) date, min(case when direction = 'IN' then punch_time end) in_time,
 			max(case when direction = 'OUT' then punch_time end) out_time, count(*) punches
 		from `tabStudent Punch Log` where student in %(students)s and punch_time between %(start)s and %(end)s
-		and ifnull(device_id, '') not like 'MEET:%%' group by student, student_name order by coalesce(min(case when direction = 'IN' then punch_time end), max(punch_time))""",
-		{"students": students, "start": f"{today} 00:00:00", "end": f"{today} 23:59:59"}, as_dict=True)
-	mobiles = dict(frappe.get_all("Student", filters={"name": ["in", [r.student for r in rows] or [""]]}, fields=["name", "mobile"], as_list=True))
+		and ifnull(device_id, '') not like 'MEET:%%' group by student, student_name, date(punch_time)
+		order by date(punch_time) desc, coalesce(min(case when direction = 'IN' then punch_time end), max(punch_time))""",
+		{"students": students, "start": f"{start} 00:00:00", "end": f"{end} 23:59:59"}, as_dict=True)
+	mobiles = dict(frappe.get_all("Student", filters={"name": ["in", list({r.student for r in rows}) or [""]]}, fields=["name", "mobile"], as_list=True))
 	for r in rows:
 		r.mobile = mobiles.get(r.student)
+		r.date = str(r.date)
 		r.in_time, r.out_time = (str(r.in_time)[11:19] if r.in_time else None), (str(r.out_time)[11:19] if r.out_time else None)
-	return {"date": today, "in": sum(1 for r in rows if r.in_time), "out": sum(1 for r in rows if r.out_time),
-		"inside": sum(1 for r in rows if r.in_time and not r.out_time), "rows": rows}
+	return dict(empty, **{"in": sum(1 for r in rows if r.in_time), "out": sum(1 for r in rows if r.out_time),
+		"inside": sum(1 for r in rows if r.in_time and not r.out_time), "rows": rows})
