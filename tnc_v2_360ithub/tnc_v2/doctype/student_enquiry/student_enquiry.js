@@ -114,35 +114,33 @@ frappe.ui.form.on("Student Enquiry", {
 		d.show();
 	},
 	validate(frm) {
-		// a new enquiry for a mobile that is already on file: refused when the student is enrolled or an
-		// enquiry is open (the server refuses too); a student who finished or left needs a deliberate Yes
-		if (!frm.is_new() || frm.__dup_confirmed || !frm.doc.mobile || frm.doc.mobile.replace(/\D/g, "").length < 10) return;
+		// a person is entered once (TNC, 9 Dec 2026): a new enquiry is refused when this mobile already has an
+		// open enquiry, a Lost enquiry (reopen it) or a student (add the batch from the student). The server refuses too.
+		if (!frm.is_new() || !frm.doc.mobile || frm.doc.mobile.replace(/\D/g, "").length < 10) return;
 		return frappe.call({ method: "tnc_v2_360ithub.tnc_v2.doctype.student_enquiry.student_enquiry.check_duplicates",
 			args: { mobile: frm.doc.mobile } }).then((r) => {
 			const m = r.message || {};
 			const open = (m.enquiries || [])[0];
-			const enrolled = (m.students || []).find((x) => (x.running || []).length);
-			const past = (m.students || [])[0];
+			const lost = (m.lost || [])[0];
+			const student = (m.students || []).find((x) => x.own_number);
 			if (open) {
 				frappe.validated = false;
 				frappe.msgprint({ title: __("Duplicate enquiry"), indicator: "red", message: __("An open enquiry with this mobile already exists: {0} ({1}, {2}). Open that enquiry and continue there.",
 					[`<a href="/app/student-enquiry/${open.name}"><b>${open.name}</b></a>`, open.student_name || "", open.status]) });
 				return;
 			}
-			if (enrolled) {
+			if (student) {
 				frappe.validated = false;
-				const list = enrolled.running.map((x) => `<b>${x.batch}</b> (${x.status})`).join(", ");
-				frappe.msgprint({ title: __("Already a student"), indicator: "red", message: __("{0} with this mobile is already enrolled in {1}. A new enquiry is not saved. For another course, open the student and use Enrol in Batch.",
-					[`<a href="/app/student/${enrolled.name}"><b>${enrolled.student_name}</b></a>`, list]) });
+				const run = (student.running || []).map((x) => `<b>${x.batch}</b> (${x.status})`).join(", ");
+				frappe.msgprint({ title: __("Already a student"), indicator: "red", message:
+					`<p>${__("{0} with this mobile is already a student ({1}).", [`<a href="/app/student/${student.name}"><b>${frappe.utils.escape_html(student.student_name)}</b></a>`, run || student.status])}</p>
+					<p>${__("A new enquiry is not saved. For another batch, open the student and use {0}.", [`<b>${run ? __("Add to another batch") : __("Enrol in Batch")}</b>`])}</p>` });
 				return;
 			}
-			if (past) {
+			if (lost) {
 				frappe.validated = false;
-				frappe.confirm(
-					`<p>${__("This mobile already belongs to student {0} ({1}{2}).", [`<a href="/app/student/${past.name}"><b>${past.student_name}</b></a>`, past.status, past.last_batch ? ", " + __("last batch") + " " + past.last_batch : ""])}</p>
-					<p><b>${__("Create a new enquiry for a new course?")}</b></p>`,
-					() => { frm.__dup_confirmed = true; frm.save(); }
-				);
+				frappe.msgprint({ title: __("Duplicate enquiry"), indicator: "red", message: __("An enquiry with this mobile already exists and is marked Lost: {0} ({1}). Open it and press Reopen; a second enquiry for the same number is not saved.",
+					[`<a href="/app/student-enquiry/${lost.name}"><b>${lost.name}</b></a>`, frappe.utils.escape_html(lost.student_name || "")]) });
 			}
 		});
 	},
@@ -219,7 +217,7 @@ frappe.ui.form.on("Student Enquiry", {
 				title: __("Student already exists"),
 				fields: [{ fieldtype: "HTML", options: `<p>${__("A student with mobile {0} already exists:", [`<b>${frm.doc.mobile}</b>`])}</p>
 					<p style="padding:8px 12px;border-radius:6px;background:#dbeafe"><b>${s.student_name}</b> · ${s.name} · ${s.status}</p>
-					<p class="text-muted">${__("One mobile number can have only one student. Link this student; for a new batch use Enrol in Batch on the student.")}</p>` }],
+					<p class="text-muted">${__("One mobile number can have only one student. Link this student; for another batch open the student and use Add to another batch.")}</p>` }],
 				primary_action_label: __("Yes, link this student"),
 				primary_action() {
 					frappe.call({ method: "tnc_v2_360ithub.tnc_v2.doctype.student_enquiry.student_enquiry.convert_to_student",
@@ -293,12 +291,43 @@ frappe.ui.form.on("Student Enquiry", {
 				first_due_date: v.first_due_date, discount_type: v.discount_type, discount_value: v.discount_value, discount_reason: v.discount_reason, gst_applicable: v.gst_applicable,
 				installments: rows && rows.length ? JSON.stringify(rows) : null } }).then((r) => {
 				st.plan = r.message; d.set_value("standard_fee", st.plan.fee);
+				// an online batch: email is mandatory, like the name
+				d.set_df_property("email", "reqd", st.plan.email_required ? 1 : 0);
 				d.fields_dict.batch_dates.$wrapper.html(st.plan.batch_start ? `<div class="small" style="margin:-4px 0 10px;padding:6px 10px;border-radius:6px;background:#dbeafe;color:#1e3a8a;display:inline-block"><b>${__("Batch")}:</b> ${dt(st.plan.batch_start)} → ${dt(st.plan.batch_end)}</div>` : "");
 				if (!st.generated) { fill_table(st.plan.rows); st.generated = true; }
 				render_check(st.plan); render_summary(st.plan);
 			});
 		}, 250);
 		const regenerate = () => { st.generated = false; recalc(); };
+		// a batch other than the enquiry's: asked the moment it is picked, with both batches and fees.
+		// Yes keeps it (the enquiry follows on admission); No puts the enquiry's batch back.
+		const ask_batch = () => {
+			let nb;
+			try { nb = d.get_value("batch"); } catch (e) { return; }  // dialog still being built (its default batch)
+			const enq_batch = frm.doc.batch_interested;
+			if (!enq_batch || !nb || nb === enq_batch || st.batch_ok === nb || st.asking) return;
+			st.asking = true;
+			const esc = frappe.utils.escape_html, m = (x) => format_currency(x, "INR", 0);
+			frappe.db.get_value("Student Batch", enq_batch, "standard_fee").then((r1) => frappe.db.get_value("Student Batch", nb, "standard_fee").then((r2) => {
+				const ef = flt((r1.message || {}).standard_fee), nf = flt((r2.message || {}).standard_fee);
+				const cd = new frappe.ui.Dialog({ title: __("Different batch from the enquiry"),
+					fields: [{ fieldtype: "HTML", options: `
+						<table class="table table-bordered" style="margin-bottom:12px"><tbody>
+						<tr><td class="text-muted">${__("Enquiry is for")}</td><td><b>${esc(enq_batch)}</b></td><td>${__("fee")} ${m(ef)}</td></tr>
+						<tr style="background:var(--yellow-50,#fefce8)"><td class="text-muted">${__("You picked")}</td><td><b>${esc(nb)}</b></td><td>${__("fee")} <b>${m(nf)}</b></td></tr>
+						</tbody></table>
+						<p style="font-size:15px;font-weight:600">${__("Is the student really joining {0}?", [esc(nb)])}</p>
+						<p class="text-muted small">${__("On admission the enquiry is changed to {0} as well, and the change is noted on its timeline with your name.", [esc(nb)])}</p>` }],
+					primary_action_label: __("Yes, {0}", [nb]),
+					primary_action() { st.batch_ok = nb; st.asking = false; cd.hide(); },
+					secondary_action_label: __("No, keep {0}", [enq_batch]),
+					secondary_action() { cd.hide(); },
+				});
+				// closing the box any other way than Yes puts the enquiry's batch back
+				cd.onhide = () => { st.asking = false; if (st.batch_ok !== nb) d.set_value("batch", enq_batch); };
+				cd.show();
+			}));
+		};
 		function fill_table(rows) {
 			const grid = d.fields_dict.installments;
 			grid.df.data = rows.map((r) => ({ installment_no: r.installment_no, due_date: r.due_date, amount: r.amount, description: r.description }));
@@ -333,9 +362,11 @@ frappe.ui.form.on("Student Enquiry", {
 				{ fieldtype: "Section Break", label: __("Student") },
 				{ fieldname: "student_name", fieldtype: "Data", label: __("Student Name"), reqd: 1, default: real_name(frm), description: __("Required: a student cannot be admitted with only a mobile number.") },
 				{ fieldtype: "Column Break" },
+				{ fieldname: "email", fieldtype: "Data", options: "Email", label: __("Email"), default: frm.doc.email || undefined, description: __("The Google account the student joins online classes with. Required for an online batch.") },
+				{ fieldtype: "Column Break" },
 				{ fieldname: "mobile_html", fieldtype: "HTML", options: `<div style="padding-top:26px"><span class="text-muted">${__("Mobile")}</span> <b>${frappe.utils.escape_html(frm.doc.mobile || "")}</b></div>` },
 				{ fieldtype: "Section Break", label: __("Batch and fee") },
-				{ fieldname: "batch", fieldtype: "Link", label: __("Batch"), options: "Student Batch", reqd: 1, default: frm.doc.batch_interested || undefined, get_query: () => ({ filters: { status: ["in", ["Upcoming", "Ongoing"]] } }), onchange: regenerate },
+				{ fieldname: "batch", fieldtype: "Link", label: __("Batch"), options: "Student Batch", reqd: 1, default: frm.doc.batch_interested || undefined, get_query: () => ({ filters: { status: ["in", ["Upcoming", "Ongoing"]] } }), onchange: () => { ask_batch(); regenerate(); } },
 				{ fieldname: "standard_fee", fieldtype: "Currency", label: __("Standard fee"), read_only: 1 },
 				{ fieldname: "batch_dates", fieldtype: "HTML" },
 				{ fieldname: "discount_type", fieldtype: "Select", label: __("Discount"), options: "\nAmount\nPercentage", onchange: regenerate },
@@ -369,13 +400,17 @@ frappe.ui.form.on("Student Enquiry", {
 				if (st.busy || !st.plan) return;
 				if (!real_name({ doc: { student_name: v.student_name, mobile: frm.doc.mobile } })) { frappe.msgprint(__("Please enter the student's name. A student cannot be admitted with only a mobile number.")); return; }
 				if (v.discount_type && !(v.discount_reason || "").trim()) { frappe.msgprint(__("Please give the reason for the discount.")); return; }
+				if (st.plan.email_required && !(v.email || "").trim()) { frappe.msgprint(__("This is an online batch. Please enter the student's email (the Google account used to join the class).")); return; }
+				if ((v.email || "").trim() && !frappe.utils.validate_type(v.email.trim(), "email")) { frappe.msgprint(__("Please enter a correct email address.")); return; }
 				if (st.plan.rows.some((r) => r.beyond_batch) && !v.confirm_beyond_batch) { frappe.msgprint(__("Some instalments fall after the batch ends. Tick 'I know, continue' or change the dates.")); return; }
 				const rows = rows_from_table();
 				if (!rows.length) { frappe.msgprint(__("Press Generate Instalments first.")); return; }
+				// safety net: a different batch must have been confirmed when it was picked
+				if (frm.doc.batch_interested && v.batch !== frm.doc.batch_interested && st.batch_ok !== v.batch) { ask_batch(); return; }
 				st.busy = true;
-				frappe.call({ method: A + "admit", args: { enquiry: frm.doc.name, link_student: st.link_student, batch: v.batch, extra: JSON.stringify({ student_name: v.student_name }), discount_type: v.discount_type, discount_value: v.discount_value, discount_reason: v.discount_reason,
+				frappe.call({ method: A + "admit", args: { enquiry: frm.doc.name, link_student: st.link_student, batch: v.batch, extra: JSON.stringify({ student_name: v.student_name, email: (v.email || "").trim() }), discount_type: v.discount_type, discount_value: v.discount_value, discount_reason: v.discount_reason,
 					gst_applicable: v.gst_applicable, number_of_installments: rows.length, installment_gap_days: v.installment_gap_days, first_due_date: v.first_due_date, send_form: d.fields_dict.chips.$wrapper.find(".send-form").is(":checked") ? 1 : 0,
-					confirm_beyond_batch: v.confirm_beyond_batch, installments: JSON.stringify(rows) }, freeze: true, freeze_message: __("Admitting...") }).then((res) => {
+					confirm_beyond_batch: v.confirm_beyond_batch, installments: JSON.stringify(rows), batch_change_confirmed: st.batch_ok === v.batch ? 1 : 0 }, freeze: true, freeze_message: __("Admitting...") }).then((res) => {
 					st.busy = false; d.hide(); const x = res.message;
 					const line = (l, val) => `<tr><td class="text-muted" style="padding:4px 12px 4px 0">${l}</td><td style="padding:4px 0"><b>${val}</b></td></tr>`;
 					frappe.msgprint({ title: __("Admitted"), indicator: "green", message: `<table>
@@ -433,7 +468,7 @@ frappe.ui.form.on("Student Enquiry", {
 			frappe.msgprint({ title: __("Already enrolled"), indicator: "red", message:
 				`<p>${__("Mobile {0} is already a student and is enrolled in:", [`<b>${p.mobile}</b>`])}</p>${who}<ul>${list}</ul>
 				<p>${__("A new admission from an enquiry is not allowed while a batch is running.")}</p>
-				<p>${s ? __("For another batch, open the student {0} and use Enrol in Batch.", [`<a href="/app/student/${s.name}"><b>${s.name}</b></a>`]) : __("For another batch, open the student and use Enrol in Batch.")}</p>` });
+				<p>${s ? __("For another batch, open the student {0} and use Add to another batch.", [`<a href="/app/student/${s.name}"><b>${s.name}</b></a>`]) : __("For another batch, open the student and use Add to another batch.")}</p>` });
 		});
 	},
 });

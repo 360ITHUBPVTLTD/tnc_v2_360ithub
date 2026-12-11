@@ -269,6 +269,10 @@ scheduler_events = {
 		"30 23 * * *": [
 			"tnc_v2_360ithub.attendance.daily.nightly",
 		],
+		# a batch whose start date has come: Upcoming -> Ongoing (Completed stays a manual step)
+		"5 0 * * *": [
+			"tnc_v2_360ithub.tnc_v2.doctype.student_batch.student_batch.start_due_batches",
+		],
 		# Online classes: guest list of every current batch meeting refreshed nightly (students' Meet or plain email).
 		"0 1 * * *": [
 			"tnc_v2_360ithub.meet.sync_guests_all",

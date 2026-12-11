@@ -186,10 +186,19 @@ def get_overview(batch=None, counsellor=None, from_date=None, to_date=None):
 			lost_reasons[r["lost_reason"] or _("(no reason)")] = lost_reasons.get(r["lost_reason"] or _("(no reason)"), 0) + 1
 	b = frappe.db.get_value("Student Batch", batch, ["batch_name", "mode", "status", "seats"], as_dict=True) if batch else None
 	enrolled = frappe.db.count("Student Batch Enrollment", {"batch": batch, "docstatus": 1, "status": ["in", ["Active", "On Hold"]]}) if b else None
+	# enrolled students whose enquiry is not for this batch: added from another batch (one person has one
+	# enquiry), or enrolled with no enquiry. This is why "enrolled" can be more than "converted enquiries".
+	enrolled_other = frappe.db.sql("""select count(distinct e.student) from `tabStudent Batch Enrollment` e
+		where e.batch = %s and e.docstatus = 1 and e.status in ('Active', 'On Hold')
+		and not exists(select 1 from `tabStudent Enquiry` k where k.student = e.student and k.status = 'Converted' and k.batch_interested = %s)""", (batch, batch))[0][0] if b else None
+	# the other direction: a converted enquiry of this batch whose student is not running in it (enrolled in
+	# another batch, left, or not admitted yet). enrolled = converted (all time) + enrolled_other - converted_elsewhere
+	converted_elsewhere = frappe.db.sql("""select count(*) from `tabStudent Enquiry` k where k.batch_interested = %s and k.status = 'Converted'
+		and not exists(select 1 from `tabStudent Batch Enrollment` e where e.student = k.student and e.batch = %s and e.docstatus = 1 and e.status in ('Active', 'On Hold'))""", (batch, batch))[0][0] if b else None
 	from tnc_v2_360ithub.branding import institute_logo
 	return {
 		"logo": institute_logo(), "manager": manager, "batch": dict(b, name=batch) if b else None, "counsellor": counsellor, "counsellor_name": user_names.get(counsellor) or (frappe.db.get_value("User", counsellor, "full_name") if counsellor else None),
-		"from_date": from_date or None, "to_date": to_date or None, "enrolled": enrolled,
+		"from_date": from_date or None, "to_date": to_date or None, "enrolled": enrolled, "enrolled_other": enrolled_other, "converted_elsewhere": converted_elsewhere,
 		"total": total, "converted": converted, "lost": status_counts["Lost"], "open": total - converted - status_counts["Lost"],
 		"demo_attended": sum(1 for r in prows if r["hot"]), "rate": _rate(converted, total),
 		"open_new": sum(1 for r in prows if r["status"] in OPEN and not r["hot"] and r["status"] != "Demo Scheduled"), "open_scheduled": sum(1 for r in prows if r["status"] == "Demo Scheduled" and not r["hot"]),
@@ -209,6 +218,48 @@ def get_overview(batch=None, counsellor=None, from_date=None, to_date=None):
 		"lost_reasons": sorted(({"reason": k, "count": v} for k, v in lost_reasons.items()), key=lambda x: -x["count"]),
 		"enquiries": rows,
 	}
+
+
+@frappe.whitelist()
+def enrolment_gap(batch):
+	"""Plain answer to "why is enrolled not equal to converted" for a batch, person by person.
+	came_in: students in this batch whose enquiry named another batch, with how they got here.
+	went_out: enquiries for this batch whose student is in another batch, with why."""
+	frappe.has_permission("Student", "read", throw=True)
+	run = "e.docstatus = 1 and e.status in ('Active', 'On Hold')"
+
+	def how(e):
+		r = e.remarks or ""
+		if r.startswith("Shifted from"):
+			return _("Shifted here from {0}").format(frappe.db.get_value("Student Batch Enrollment", e.previous_enrollment, "batch") or "")
+		if e.also_in != "—":
+			# in another batch as well: this one is an extra batch on top of it
+			return _("Extra batch, free") if not flt(e.net_payable) else _("Extra batch, paid")
+		return _("Admitted here, though the enquiry named another batch")
+
+	came_in = []
+	for e in frappe.db.sql(f"""select e.name, e.student, e.remarks, e.net_payable, e.previous_enrollment, s.student_name, s.mobile
+		from `tabStudent Batch Enrollment` e join `tabStudent` s on s.name = e.student
+		where e.batch = %s and {run}
+		and not exists(select 1 from `tabStudent Enquiry` k where k.student = e.student and k.status = 'Converted' and k.batch_interested = %s)
+		order by s.student_name""", (batch, batch), as_dict=True):
+		e.enquiry_batch = ", ".join(frappe.get_all("Student Enquiry", filters={"student": e.student}, pluck="batch_interested", distinct=True)) or _("no enquiry")
+		e.also_in = ", ".join(frappe.get_all("Student Batch Enrollment", filters={"student": e.student, "docstatus": 1, "status": ["in", ["Active", "On Hold"]], "batch": ["!=", batch]}, pluck="batch")) or "—"
+		e.how = how(e)
+
+		came_in.append(e)
+
+	went_out = []
+	for k in frappe.db.sql(f"""select k.name enquiry, k.student, k.student_name, k.mobile from `tabStudent Enquiry` k
+		where k.batch_interested = %s and k.status = 'Converted'
+		and not exists(select 1 from `tabStudent Batch Enrollment` e where e.student = k.student and e.batch = %s and {run})
+		order by k.student_name""", (batch, batch), as_dict=True):
+		k.now_in = ", ".join(frappe.get_all("Student Batch Enrollment", filters={"student": k.student, "docstatus": 1, "status": ["in", ["Active", "On Hold"]]}, pluck="batch")) or _("no batch now")
+		shifted = frappe.db.get_value("Student Batch Enrollment", {"student": k.student, "batch": batch, "docstatus": 1, "status": "Shifted"}, "name")
+		left = frappe.db.get_value("Student Batch Enrollment", {"student": k.student, "batch": batch, "docstatus": 1}, "status")
+		k.why = _("Shifted to the next batch") if shifted else _("Left / completed {0}").format(batch) if left else _("Admitted into a different batch")
+		went_out.append(k)
+	return {"came_in": came_in, "went_out": went_out}
 
 
 @frappe.whitelist()

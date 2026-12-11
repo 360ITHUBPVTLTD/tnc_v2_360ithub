@@ -46,17 +46,23 @@ frappe.ui.form.on("Student", {
 			$b.removeClass("btn-default").css({ background: "#fee2e2", color: "#991b1b", "border-color": "#fca5a5", "font-weight": "600" });
 		}
 		if (!frm.is_new()) {
-			frm.add_custom_button(__("Enrol in Batch"), () => {
-				// one running admission per person: while any batch is running, no new admission (TNC, 8 Dec 2026)
-				frappe.call({ method: "tnc_v2_360ithub.tnc_v2.doctype.student_batch_enrollment.student_batch_enrollment.running_for_student",
-					args: { student: frm.doc.name } }).then((r) => {
-					const rows = r.message || [];
-					if (!rows.length) return frappe.new_doc("Student Batch Enrollment", { student: frm.doc.name });
-					const list = rows.map((x) => `<li><b>${x.batch}</b> · ${x.name} · ${x.status}</li>`).join("");
-					frappe.msgprint({ title: __("Already enrolled"), indicator: "red",
-						message: `<p>${__("{0} is already enrolled in:", [`<b>${frm.doc.student_name}</b>`])}</p><ul>${list}</ul><p>${__("A new admission is not allowed while a batch is running. To move the student, first set that admission to Left or Completed.")}</p>` });
-				});
-			}).addClass("btn-primary");
+			// a student with no running batch: the admission form. Already running in a batch: one more batch is
+			// added from here only, after "Extra fee? Yes / No" and a confirmation (TNC, 9 Dec 2026)
+			frappe.call({ method: "tnc_v2_360ithub.admissions.add_batch.options", args: { student: frm.doc.name } }).then((r) => {
+				const o = r.message || {};
+				const running = o.running || [];
+				// the answer comes after the other buttons are drawn: put this one back in its place, before Add Follow-up
+				const place = ($b) => { const $f = frm.page.inner_toolbar.find(`button[data-label="${encodeURIComponent(__("Add Follow-up"))}"]`); if ($f.length) $b.insertBefore($f); };
+				if (!running.length) {
+					place(frm.add_custom_button(__("Enrol in Batch"), () => frappe.new_doc("Student Batch Enrollment", { student: frm.doc.name })).addClass("btn-primary"));
+					return;
+				}
+				// one button: the counsellor first chooses what they mean (an extra batch, or moving on to the
+				// next batch), each choice explained, so the two are not mixed up (TNC, 11 Dec 2026)
+				place(frm.add_custom_button(__("Change batch"), () => {
+					frappe.call({ method: "tnc_v2_360ithub.admissions.shift.options", args: { student: frm.doc.name } }).then((rs) => tnc_batch_choice(frm, o, rs.message || {}));
+				}).addClass("btn-primary"));
+			});
 			frm.add_custom_button(__("Add Follow-up"), () => {
 				frappe.new_doc("Student Follow-Up", { reference_type: "Student", reference_name: frm.doc.name });
 			});
@@ -116,3 +122,200 @@ frappe.ui.form.on("Student", {
 		});
 	},
 });
+
+// Student > Add to another batch: batch, "Extra fee? Yes / No", then a confirmation with the exact result
+function tnc_add_to_batch(frm, o) {
+	if (!o.can_admit) {
+		frappe.msgprint({ title: __("Not allowed"), indicator: "red", message: __("You are not allowed to admit students. Ask a manager to add you under TNC Settings > Admissions > Counsellors who can admit.") });
+		return;
+	}
+	if (!(o.batches || []).length) { frappe.msgprint(__("There is no other open batch to add this student to.")); return; }
+	const esc = frappe.utils.escape_html, money = (v) => format_currency(v, "INR", 0);
+	const by_name = {}; o.batches.forEach((b) => { by_name[b.name] = b; });
+	const now = o.running.map((x) => `<li><b>${esc(x.batch)}</b> · ${esc(x.status)} · ${x.net_payable ? __("fee {0}", [money(x.net_payable)]) : __("no fee")}</li>`).join("");
+	// the amount the student will pay, in big, kept up to date while the counsellor fills the dialog
+	const show_fee = () => {
+		if (!d || !d.fields_dict.fee_box) return;
+		const v = d.get_values(true) || {}, b = by_name[v.batch], $w = d.fields_dict.fee_box.$wrapper;
+		if (!b || !v.extra_fee) { $w.empty(); return; }
+		const box = (bg, fg, inner) => `<div style="margin:4px 0 12px;padding:14px 18px;border-radius:10px;background:${bg};color:${fg};border:2px solid ${fg}">${inner}</div>`;
+		if (v.extra_fee === "No") {
+			$w.html(box("var(--green-50, #ecfdf5)", "var(--green-700, #15803d)", `<div style="font-size:13px;font-weight:600">${__("Student pays for {0}", [esc(b.name)])}</div>
+				<div style="font-size:30px;font-weight:800;line-height:1.2">${money(0)} · ${__("FREE")}</div>
+				<div class="small">${__("Batch fee {0} is fully waived. No fee order, no reminders.", [money(b.standard_fee)])}</div>`));
+			return;
+		}
+		const fee = flt(b.standard_fee);
+		let disc = v.discount_type === "Percentage" ? fee * flt(v.discount_value) / 100 : v.discount_type ? flt(v.discount_value) : 0;
+		const bad = disc > fee; disc = Math.min(disc, fee);
+		const net = Math.round(fee - disc), n = Math.max(cint(v.number_of_installments) || 1, 1), each = Math.floor(net / n);
+		const plan = n > 1 ? __("{0} instalments: {1} each, last {2}, every {3} days from {4}", [n, money(each), money(net - each * (n - 1)), cint(v.installment_gap_days) || 30, frappe.datetime.str_to_user(v.first_due_date || frappe.datetime.get_today())])
+			: __("One payment, due {0}", [frappe.datetime.str_to_user(v.first_due_date || frappe.datetime.get_today())]);
+		$w.html(box("var(--blue-50, #eff6ff)", "var(--blue-700, #1d4ed8)", `<div style="font-size:13px;font-weight:600">${__("Student pays for {0}", [esc(b.name)])}</div>
+			<div style="font-size:30px;font-weight:800;line-height:1.2">${money(net)}</div>
+			<div class="small">${__("Batch fee {0}", [money(fee)])}${disc ? ` − ${__("discount")} ${money(disc)}` : ""} · ${plan}</div>
+			${bad ? `<div class="small" style="color:var(--red-600,#dc2626);font-weight:600;margin-top:4px">${__("Discount is more than the fee.")}</div>` : ""}`));
+	};
+	let d;
+	d = new frappe.ui.Dialog({
+		title: __("Add {0} to another batch", [frm.doc.student_name]),
+		fields: [
+			{ fieldtype: "HTML", options: `<div style="padding:8px 12px;border-radius:6px;background:#dbeafe;color:#1e3a8a;margin-bottom:10px">
+				<b>${esc(frm.doc.student_name)}</b> · ${esc(frm.doc.mobile || "")}<div class="small" style="margin-top:4px">${__("Already in:")}<ul style="margin:2px 0 0 18px;padding:0">${now}</ul></div></div>` },
+			{ fieldname: "batch", fieldtype: "Select", label: __("Batch to add"), reqd: 1, options: [""].concat(o.batches.map((b) => b.name)),
+			  onchange() {
+				const b = by_name[d.get_value("batch")];
+				d.fields_dict.batch_info.$wrapper.html(b ? `<div class="small text-muted" style="margin:-6px 0 8px">${esc(b.course_name || "")} · ${esc(b.mode || "")} · ${__("batch fee {0}", [`<b>${money(b.standard_fee)}</b>`])}</div>` : "");
+				d.set_df_property("email", "hidden", b && b.email_required && !o.email ? 0 : 1);
+				d.set_df_property("email", "reqd", b && b.email_required && !o.email ? 1 : 0);
+				show_fee();
+			  } },
+			{ fieldname: "batch_info", fieldtype: "HTML" },
+			{ fieldname: "email", fieldtype: "Data", options: "Email", label: __("Email"), hidden: 1, description: __("This is an online batch: the Google account the student joins the class with.") },
+			{ fieldname: "extra_fee", fieldtype: "Select", label: __("Extra fee for this batch?"), reqd: 1, options: ["", "Yes", "No"], onchange: () => show_fee(),
+			  description: __("Yes: the student pays the batch fee. No: this batch is free for the student.") },
+			{ fieldname: "fee_box", fieldtype: "HTML" },
+			{ fieldname: "free_reason", fieldtype: "Small Text", label: __("Why is it free?"), depends_on: "eval:doc.extra_fee=='No'", mandatory_depends_on: "eval:doc.extra_fee=='No'" },
+			{ fieldtype: "Section Break", label: __("Fee"), depends_on: "eval:doc.extra_fee=='Yes'" },
+			{ fieldname: "discount_type", fieldtype: "Select", label: __("Discount"), options: "\nAmount\nPercentage", onchange: () => show_fee() },
+			{ fieldname: "discount_value", fieldtype: "Float", label: __("Discount value"), depends_on: "discount_type", onchange: () => show_fee() },
+			{ fieldname: "discount_reason", fieldtype: "Data", label: __("Discount reason"), depends_on: "discount_type", mandatory_depends_on: "discount_type" },
+			{ fieldtype: "Column Break" },
+			{ fieldname: "number_of_installments", fieldtype: "Int", label: __("Number of instalments"), default: 1, onchange: () => show_fee() },
+			{ fieldname: "installment_gap_days", fieldtype: "Int", label: __("Days between instalments"), default: 30, onchange: () => show_fee() },
+			{ fieldname: "first_due_date", fieldtype: "Date", label: __("First due date"), default: frappe.datetime.get_today(), onchange: () => show_fee() },
+		],
+		primary_action_label: __("Continue"),
+		primary_action(v) {
+			const b = by_name[v.batch];
+			if (!b) return;
+			const free = v.extra_fee === "No";
+			let disc = 0;
+			if (!free && v.discount_type) disc = v.discount_type === "Percentage" ? flt(b.standard_fee) * flt(v.discount_value) / 100 : flt(v.discount_value);
+			if (!free && disc > flt(b.standard_fee)) { frappe.msgprint(__("Discount cannot exceed the fee.")); return; }
+			const fee_line = free
+				? `<b style="color:#15803d">${__("FREE (no fee)")}</b> · ${esc(v.free_reason || "")}`
+				: `<b>${money(flt(b.standard_fee) - disc)}</b>${disc ? " (" + __("fee {0} less discount {1}", [money(b.standard_fee), money(disc)]) + ")" : ""} · ${__("{0} instalment(s)", [cint(v.number_of_installments) || 1])}`;
+			frappe.confirm(
+				`<p>${__("Please confirm:")}</p>
+				<table style="margin:6px 0 10px"><tr><td class="text-muted" style="padding:3px 14px 3px 0">${__("Student")}</td><td><b>${esc(frm.doc.student_name)}</b> · ${esc(frm.doc.mobile || "")}</td></tr>
+				<tr><td class="text-muted" style="padding:3px 14px 3px 0">${__("Add to batch")}</td><td><b>${esc(b.name)}</b></td></tr>
+				<tr><td class="text-muted" style="padding:3px 14px 3px 0">${__("Fee")}</td><td>${fee_line}</td></tr>
+				<tr><td class="text-muted" style="padding:3px 14px 3px 0;vertical-align:middle">${__("Student pays")}</td><td><span style="font-size:26px;font-weight:800;color:${free ? "var(--green-700,#15803d)" : "var(--blue-700,#1d4ed8)"}">${money(free ? 0 : flt(b.standard_fee) - disc)}</span></td></tr>
+				<tr><td class="text-muted" style="padding:3px 14px 3px 0">${__("Stays in")}</td><td>${o.running.map((x) => esc(x.batch)).join(", ")}</td></tr></table>
+				<p class="text-muted small">${__("The student stays one record; this adds one more batch to it.")}</p>`,
+				() => {
+					frappe.call({ method: "tnc_v2_360ithub.admissions.add_batch.add", freeze: true, freeze_message: __("Adding to batch..."),
+						args: { student: frm.doc.name, batch: v.batch, extra_fee: v.extra_fee, free_reason: v.free_reason, discount_type: v.discount_type, discount_value: v.discount_value,
+							discount_reason: v.discount_reason, number_of_installments: v.number_of_installments, installment_gap_days: v.installment_gap_days, first_due_date: v.first_due_date, email: v.email } })
+						.then((res) => {
+							const x = res.message; d.hide();
+							frappe.show_alert({ message: x.free ? __("Added to {0}, free", [x.batch]) : __("Added to {0}, fee {1}. Receive the payment below.", [x.batch, money(x.net_payable)]), indicator: "green" }, 7);
+							frm.reload_doc();
+						});
+				});
+		},
+	});
+	d.show();
+}
+
+// Student > Shift to next batch: same course, no new fee, within Valid Till; a free batch can move with it
+function tnc_shift_batch(frm, so) {
+	if (!so.can_admit) {
+		frappe.msgprint({ title: __("Not allowed"), indicator: "red", message: __("You are not allowed to admit students. Ask a manager to add you under TNC Settings > Admissions > Counsellors who can admit.") });
+		return;
+	}
+	const esc = frappe.utils.escape_html, dt = (v) => frappe.datetime.str_to_user(v);
+	const main = so.admissions.filter((a) => !a.free && a.next_batches.length);
+	const free = so.admissions.filter((a) => a.free);
+	if (!main.length) { frappe.msgprint(__("No next batch is set up for this student's batches yet. On the new batch, set 'Next batch of' to the current batch.")); return; }
+	const by = {}; main.forEach((a) => { by[a.name] = a; });
+	const label = (a) => `${a.batch} (${a.name})`;
+	const fields = [
+		{ fieldname: "enrollment", fieldtype: "Select", label: __("Shift this admission"), reqd: 1, options: main.map((a) => ({ value: a.name, label: label(a) })), default: main[0].name, onchange: () => refresh() },
+		{ fieldname: "info", fieldtype: "HTML" },
+		{ fieldname: "batch", fieldtype: "Select", label: __("To batch"), reqd: 1, onchange: () => refresh() },
+	];
+	free.forEach((f, i) => {
+		fields.push({ fieldtype: "Section Break", label: __("Free batch: {0}", [f.batch]) });
+		if (f.next_batches.length) {
+			fields.push({ fieldname: `also_${i}`, fieldtype: "Check", label: __("Also shift the free {0} to a new batch (stays free)", [f.batch]), default: 1, onchange: () => refresh() });
+			fields.push({ fieldname: `also_batch_${i}`, fieldtype: "Select", label: __("New batch for {0}", [f.batch]), options: f.next_batches.map((b) => b.name), default: f.next_batches[0].name, depends_on: `eval:doc.also_${i}` });
+		} else {
+			fields.push({ fieldtype: "HTML", options: `<div class="small" style="padding:8px 12px;border-radius:6px;background:var(--yellow-50,#fefce8);color:var(--yellow-800,#854d0e)">${__("No next batch of {0} is created yet, so it stays as it is and the student keeps attending it. When the new batch is created (with 'Next batch of' = {0}), use Shift to next batch again for it.", [`<b>${esc(f.batch)}</b>`])}</div>` });
+		}
+	});
+	const d = new frappe.ui.Dialog({ title: __("Shift {0} to the next batch", [frm.doc.student_name]), fields,
+		primary_action_label: __("Continue"),
+		primary_action(v) {
+			const a = by[v.enrollment];
+			if (!a || a.expired) return;
+			const nb = a.next_batches.find((x) => x.name === v.batch);
+			const also = [];
+			free.forEach((f, i) => { if (f.next_batches.length && v[`also_${i}`] && v[`also_batch_${i}`]) also.push({ enrollment: f.name, batch: v[`also_batch_${i}`], from: f.batch }); });
+			frappe.confirm(`<p>${__("Shift {0} to {1}?", [`<b>${esc(frm.doc.student_name)}</b>`, `<b>${esc(v.batch)}</b>`])}</p>
+				<table style="margin:6px 0 10px">
+				<tr><td class="text-muted" style="padding:3px 14px 3px 0">${__("Student")}</td><td><b>${esc(frm.doc.student_name)}</b> · ${esc(frm.doc.mobile || "")}</td></tr>
+				<tr><td class="text-muted" style="padding:3px 14px 3px 0">${__("Shift")}</td><td><b>${esc(a.batch)}</b> → <b>${esc(v.batch)}</b></td></tr>
+				${also.map((x) => `<tr><td class="text-muted" style="padding:3px 14px 3px 0">${__("Also (free)")}</td><td><b>${esc(x.from)}</b> → <b>${esc(x.batch)}</b></td></tr>`).join("")}
+				<tr><td class="text-muted" style="padding:3px 14px 3px 0">${__("New batch runs")}</td><td>${nb ? `${dt(nb.starting_date)} → ${dt(nb.actual_ending_date)}` : ""}</td></tr>
+				<tr><td class="text-muted" style="padding:3px 14px 3px 0">${__("New fee")}</td><td><b style="color:var(--green-700,#15803d)">${__("None")}</b></td></tr>
+				<tr><td class="text-muted" style="padding:3px 14px 3px 0">${__("Pending fee")}</td><td>${a.fees_outside_system ? __("fees outside system") : a.pending > 0.5 ? `<b style="color:var(--red-600,#dc2626)">${format_currency(a.pending, "INR", 0)}</b> ${__("moves to {0}, still to collect", [esc(v.batch)])}` : __("nothing pending")}</td></tr>
+				<tr><td class="text-muted" style="padding:3px 14px 3px 0">${__("Valid till")}</td><td>${a.valid_till ? dt(a.valid_till) : ""} ${__("(not extended)")}</td></tr></table>
+				<p class="text-muted small">${__("{0} closes as Shifted; attendance up to today stays there. From now on attendance and the Meet guest list are for {1}.", [esc(a.batch), esc(v.batch)])}</p>`,
+				() => frappe.call({ method: "tnc_v2_360ithub.admissions.shift.shift", freeze: true, freeze_message: __("Shifting..."),
+					args: { enrollment: a.name, batch: v.batch, also: JSON.stringify(also) } }).then((r) => {
+						d.hide();
+						frappe.show_alert({ message: (r.message || []).map((x) => __("{0} → {1}", [x.from_batch, x.batch])).join(", "), indicator: "green" }, 7);
+						frm.reload_doc();
+					}));
+		} });
+	const refresh = () => {
+		const a = by[d.get_value("enrollment")];
+		if (!a) return;
+		const opts = a.next_batches.map((b) => b.name);
+		if (JSON.stringify(d.fields_dict.batch.df.options) !== JSON.stringify(opts)) { d.set_df_property("batch", "options", opts); d.set_value("batch", opts[0]); }
+		const nb = a.next_batches.find((b) => b.name === d.get_value("batch"));
+		const valid = a.valid_till ? dt(a.valid_till) : __("not set");
+		d.fields_dict.info.$wrapper.html(a.expired
+			? `<div style="padding:10px 14px;border-radius:8px;background:var(--red-50,#fef2f2);color:var(--red-700,#b91c1c);font-weight:600">${__("Validity ended on {0}. The student can finish {1}; a new batch needs a new admission with a fee.", [valid, esc(a.batch)])}</div>`
+			: `<div class="small" style="padding:8px 12px;border-radius:8px;background:var(--blue-50,#eff6ff);color:var(--blue-700,#1d4ed8)">${__("Now in {0} · valid till {1} · no new fee", [`<b>${esc(a.batch)}</b>`, `<b>${valid}</b>`])}${nb ? `<br>${__("{0} runs {1} to {2}", [esc(nb.name), dt(nb.starting_date), dt(nb.actual_ending_date)])}` : ""}</div>`);
+		d.get_primary_btn().prop("disabled", !!a.expired);
+	};
+	d.show();
+	refresh();
+}
+
+// Student > Change batch: two clearly different actions, explained before either dialog opens
+function tnc_batch_choice(frm, o, so) {
+	const esc = frappe.utils.escape_html;
+	const now = (o.running || []).map((x) => `<b>${esc(x.batch)}</b>`).join(", ");
+	const shift_ok = !!so.any_next;
+	const next = shift_ok ? so.admissions.filter((a) => !a.free && a.next_batches.length).map((a) => `${esc(a.batch)} → ${a.next_batches.map((b) => esc(b.name)).join(" / ")}`).join("; ") : "";
+	const card = (key, title, lines, ok, why) => `
+		<div data-choice="${key}" style="border:2px solid ${ok ? "var(--gray-300,#d1d5db)" : "var(--gray-200,#e5e7eb)"};border-radius:10px;padding:14px 16px;margin-bottom:12px;${ok ? "cursor:pointer" : "cursor:not-allowed"}">
+			<div style="${ok ? "" : "opacity:.5"}"><div style="font-size:16px;font-weight:700;margin-bottom:6px">${title}</div>
+			<ul style="margin:0 0 0 18px;padding:0;line-height:1.7">${lines.map((l) => `<li>${l}</li>`).join("")}</ul></div>
+			${ok ? "" : `<div style="margin-top:10px;padding:8px 12px;border-radius:8px;background:var(--yellow-50,#fefce8);color:var(--yellow-800,#854d0e)">ⓘ ${why}</div>`}
+		</div>`;
+	const d = new frappe.ui.Dialog({ title: __("Change batch for {0}", [frm.doc.student_name]), fields: [{ fieldtype: "HTML", fieldname: "cards" }] });
+	d.fields_dict.cards.$wrapper.html(`
+		<p>${__("Now in")}: ${now}. ${__("What do you want to do?")}</p>
+		${card("add", __("Add one more batch"), [
+			__("The student <b>stays</b> in the current batch and <b>also</b> joins another one (e.g. Advance Live student also gets High Yield)."),
+			__("You choose: extra fee Yes, or free with a reason."),
+			__("Both batches run together; attendance in each."),
+		], true)}
+		${card("shift", __("Move to the next batch"), [
+			__("The student <b>leaves</b> the current batch and <b>continues</b> in its next batch{0}.", [next ? ` (${next})` : ""]),
+			__("<b>No new fee.</b> Any pending fee moves along. Only within the admission's validity."),
+			__("The old batch closes as Shifted for this student; attendance only in the new one."),
+		], shift_ok, (o.running || []).map((x) => __("The next batch of {0} is not created yet. When TNC creates it, with \"Next batch of\" = {0}, this option opens here.", [`<b>${esc(x.batch)}</b>`])).join("<br>"))}`);
+	d.fields_dict.cards.$wrapper.on("click", "[data-choice]", (e) => {
+		const k = $(e.currentTarget).attr("data-choice");
+		if (k === "shift" && !shift_ok) return;
+		d.hide();
+		if (k === "add") tnc_add_to_batch(frm, o); else tnc_shift_batch(frm, so);
+	});
+	d.show();
+}

@@ -26,6 +26,7 @@
   "student_photo",
   "batch_interested",
   "course_interested",
+  "batches",
   "status",
   "status_reason",
   "counsellor",
@@ -178,6 +179,16 @@
    "label": "Course Interested",
    "options": "Course",
    "read_only": 1
+  },
+  {
+   "fieldname": "batches",
+   "fieldtype": "Data",
+   "label": "Batch",
+   "read_only": 1,
+   "no_copy": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "description": "The batch(es) the student is enrolled in. Filled by the system from the admissions."
   },
   {
    "default": "Enrolment Pending",

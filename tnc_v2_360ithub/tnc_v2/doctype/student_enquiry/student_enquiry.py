@@ -15,16 +15,28 @@ class StudentEnquiry(Document):
 		if self.status in ("Converted", "Lost") or not self.mobile or self.flags.skip_duplicate_check:
 			return
 		m = find_matches(self.mobile, exclude_enquiry=self.name)
-		if m["students"] and self.is_new():
-			# the person is already a student with a running enrolment: no second enquiry, and so no
-			# second conversion into the same batch by another counsellor (Chanchal Kumari, Dec 2026)
-			en = enrolled_students([s.name for s in m["students"]])
-			if en:
-				frappe.throw(_("{0} ({1}) with this mobile is already enrolled in {2} ({3}). A new enquiry is not saved. For another course, open the Student and enrol from there.").format(
-					en.student_name, frappe.utils.get_link_to_form("Student", en.student), en.batch, en.status), frappe.DuplicateEntryError, title=_("Already a student"))
+		key = _normalize_mobile(self.mobile)
+		if self.is_new():
+			# A person is entered once (TNC, 9 Dec 2026). This mobile is already a Student: no new enquiry,
+			# whatever the student's status. Another batch is Student > Add to another batch / Enrol in Batch.
+			own = [s for s in m["students"] if _normalize_mobile(s.mobile) == key]
+			if own:
+				st = own[0]
+				en = enrolled_students([s.name for s in own])
+				frappe.throw(_("{0} ({1}) with this mobile is already a student{2}. A new enquiry is not saved. For another batch, open the student and add the batch from there.").format(
+					st.student_name, frappe.utils.get_link_to_form("Student", st.name), _(", enrolled in {0} ({1})").format(en.batch, en.status) if en else _(" ({0})").format(st.status)),
+					frappe.DuplicateEntryError, title=_("Already a student"))
+			# the same mobile was marked Lost earlier: that enquiry is reopened, not entered again
+			lost = frappe.db.sql("""select name, student_name, counsellor from `tabStudent Enquiry`
+				where right(regexp_replace(ifnull(mobile,''), '[^0-9]', ''), 10) = %s and status = 'Lost' and name != %s order by creation limit 1""",
+				(key, self.name or ""), as_dict=True) if len(key) == 10 else []
+			if lost:
+				frappe.throw(_("An enquiry with this mobile already exists and is marked Lost: {0} ({1}, counsellor {2}). Open it and press Reopen; a second enquiry for the same number is not saved.").format(
+					frappe.utils.get_link_to_form("Student Enquiry", lost[0].name), lost[0].student_name, lost[0].counsellor or ""), frappe.DuplicateEntryError, title=_("Duplicate enquiry"))
 		if m["students"]:
+			# only the alternate number matches (a parent's number shared in a family): a warning, not a refusal
 			st = m["students"][0]
-			frappe.msgprint(_("A student with this mobile already exists: {0} ({1}, {2}). If this is the same person, use Convert to Student and link them instead of creating a new student.").format(
+			frappe.msgprint(_("A student with this number already exists: {0} ({1}, {2}). If this is the same person, do not create a new enquiry; open the student instead.").format(
 				frappe.utils.get_link_to_form("Student", st.name), st.student_name, st.status), title=_("Existing student"), indicator="orange")
 		if m["enquiries"]:
 			# one open enquiry per mobile: the second is not saved, the counsellor continues on the existing one
@@ -117,7 +129,12 @@ def check_duplicates(mobile, exclude_enquiry=None):
 	(Active / On Hold) so the form can refuse (enrolled) or ask Yes/No (finished or left)."""
 	m = find_matches(mobile, exclude_enquiry)
 	from tnc_v2_360ithub.tnc_v2.doctype.student_batch_enrollment.student_batch_enrollment import running_enrolments
+	key = _normalize_mobile(mobile)
+	m["lost"] = frappe.db.sql("""select name, student_name, counsellor from `tabStudent Enquiry`
+		where right(regexp_replace(ifnull(mobile,''), '[^0-9]', ''), 10) = %s and status = 'Lost' and name != %s order by creation limit 1""",
+		(key, exclude_enquiry or ""), as_dict=True) if len(key) == 10 else []
 	for st in m["students"]:
+		st["own_number"] = _normalize_mobile(st.mobile) == key
 		st["running"] = running_enrolments([st.name])
 		st["last_batch"] = frappe.db.get_value("Student Batch Enrollment", {"student": st.name, "docstatus": 1}, "batch", order_by="creation desc")
 	return m
