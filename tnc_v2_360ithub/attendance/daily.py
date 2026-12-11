@@ -118,13 +118,29 @@ def meet_ready(batch, date):
 	return bool(frappe.db.exists("Meet Class Sync", {"batch": batch.name, "date": getdate(date), "status": "Synced"}))
 
 
-def _punches(student, date, online=False):
+def meet_codes(batch):
+	"""Every Google Meet code that belongs to this batch: its links past and present, and the link on the batch."""
+	from tnc_v2_360ithub.meet import meeting_code
+	codes = set(frappe.get_all("Batch Meet Link", filters={"batch": batch}, pluck="meeting_code"))
+	codes.add(meeting_code(frappe.db.get_value("Student Batch", batch, "meet_link")))
+	return sorted({(c or "").strip().lower() for c in codes if c})
+
+
+def _punches(student, date, online=False, batch=None):
 	"""The day's punches that count for this batch: Meet punches (device MEET:…) for an online
-	batch, machine punches for an offline one, never mixed."""
+	batch, machine punches for an offline one, never mixed. For an online batch only the punches
+	of that batch's own Meet link count: a student in two online batches who joins one class is
+	not marked present in the other, even when both run at the same hour."""
+	values = {"student": student, "start": f"{date} 00:00:00", "end": f"{date} 23:59:59"}
+	own = ""
+	codes = meet_codes(batch) if online and batch else []
+	if codes:
+		values["devices"] = [f"meet:{c}" for c in codes]
+		own = "and lower(device_id) in %(devices)s"
 	return frappe.db.sql(f"""select punch_time, direction from `tabStudent Punch Log`
 		where student = %(student)s and punch_time between %(start)s and %(end)s
-		and ifnull(device_id, '') {"like" if online else "not like"} 'MEET:%%'
-		order by punch_time asc""", {"student": student, "start": f"{date} 00:00:00", "end": f"{date} 23:59:59"}, as_dict=True)
+		and ifnull(device_id, '') {"like" if online else "not like"} 'MEET:%%' {own}
+		order by punch_time asc""", values, as_dict=True)
 
 
 def _in_out(punches, date):
@@ -349,7 +365,7 @@ def build_day(date=None, batch=None, student=None, notify=True):
 			if _before_enrolment(e, date):
 				counts.skipped += 1
 				continue
-			status = write_row(e, b, date, _punches(e.student, date, is_online(b)))
+			status = write_row(e, b, date, _punches(e.student, date, is_online(b), b.name))
 			if status is None:
 				counts.skipped += 1
 				continue
@@ -394,7 +410,7 @@ def on_punch(doc, method=None):
 		for e in frappe.get_all("Student Batch Enrollment", filters=dict(ENROLMENT_FILTERS, batch=b.name, student=doc.student), fields=["name", "student", "student_name", "status", "fee_hold", "fee_hold_on", "enrollment_date"]):
 			if _before_enrolment(e, date):
 				continue
-			write_row(e, b, date, _punches(e.student, date, is_online(b)))
+			write_row(e, b, date, _punches(e.student, date, is_online(b), b.name))
 			update_hold(e.name, date, notify=False)
 
 
@@ -494,7 +510,7 @@ def sync_student_status(student):
 	if cur != want and frappe.db.exists("Student Batch Enrollment", dict(ENROLMENT_FILTERS, student=student)):
 		frappe.db.set_value("Student", student, "status", want, update_modified=False)
 
-
+ 
 # ---------- parent messages ----------
 
 def parent_mobile(student):

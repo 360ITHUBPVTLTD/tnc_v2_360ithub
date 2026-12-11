@@ -54,11 +54,28 @@ def get_student_overview(student):
 	doc = frappe.get_doc("Student", student)
 	doc.check_permission("read")
 	enrollments = frappe.get_all("Student Batch Enrollment", filters={"student": student, "docstatus": 1},
-		fields=["name", "batch", "course_name", "status", "standard_fee", "discount_amount", "demo_fee_adjusted", "net_payable", "gst_applicable", "sales_order", "enrollment_date", "fees_outside_system"], order_by="enrollment_date desc")
+		fields=["name", "batch", "course_name", "status", "standard_fee", "discount_amount", "demo_fee_adjusted", "net_payable", "gst_applicable", "sales_order", "enrollment_date", "fees_outside_system", "valid_till"], order_by="enrollment_date desc, creation desc")
+	shifted_to = {r.previous_enrollment: r.batch for r in frappe.get_all("Student Batch Enrollment",
+		filters={"student": student, "docstatus": 1, "enrollment_type": "Batch Change", "previous_enrollment": ["is", "set"]}, fields=["previous_enrollment", "batch"], order_by="creation asc")}
 	total_fee = paid_total = pending_total = 0
 	next_due = None
 	cards, rows = [], []
 	for en in enrollments:
+		if en.status == "Shifted":
+			# the fee and its order moved to the next batch: shown once, on that admission
+			cards.append(f"""
+		<div class="tnc-row" style="opacity:.75">
+		  <div class="tnc-col tnc-col-batch">
+		    <div class="tnc-card-head"><b>{e(en.batch)}</b> {_badge(_('Shifted'), 'gray')}</div>
+		    <div class="text-muted small">{e(en.course_name or '')}</div>
+		    <div class="text-muted small">{_('enrolled')} {e(formatdate(en.enrollment_date))}</div>
+		  </div>
+		  <div class="tnc-col" style="flex:3">
+		    <div class="text-muted small" style="line-height:1.6">{_('Shifted to {0}. The fee and payments moved with the student to that batch; attendance up to the shift stays here.').format('<b>' + e(shifted_to.get(en.name) or '') + '</b>')}</div>
+		  </div>
+		  <div class="tnc-col tnc-col-act"><a class="btn btn-sm btn-default" href="/app/student-batch-enrollment/{e(en.name)}">{_('Enrolment')}</a></div>
+		</div>""")
+			continue
 		so = frappe.db.get_value("Sales Order", en.sales_order, ["grand_total", "advance_paid", "status", "per_billed"], as_dict=True) if en.sales_order else None
 		grand = flt(so.grand_total) if so else flt(en.net_payable)
 		paid = _paid_against_order(en.sales_order) if en.sales_order else 0
@@ -82,6 +99,7 @@ def get_student_overview(student):
 		    <div class="tnc-card-head"><b>{e(en.batch)}</b> {_badge(en.status, kind)}</div>
 		    <div class="text-muted small">{e(en.course_name or '')}</div>
 		    <div class="text-muted small">{_('enrolled')} {e(formatdate(en.enrollment_date))}{' · GST' if en.gst_applicable else ''}</div>
+		    {('<div class="small ' + ('text-danger' if getdate(en.valid_till) < getdate(nowdate()) else 'text-muted') + '">' + _('valid till') + ' ' + e(formatdate(en.valid_till)) + '</div>') if en.valid_till and en.status in ('Active', 'On Hold') else ''}
 		  </div>
 		  <div class="tnc-col tnc-col-fee">
 		    <div class="tnc-kv"><span>{_('Fee')}</span><span>{_money(en.standard_fee)}</span></div>
@@ -97,7 +115,7 @@ def get_student_overview(student):
 		     '<div class="text-muted small" style="margin-top:4px">' + str(pct) + '% ' + _('paid') + '</div>'}
 		  </div>
 		  <div class="tnc-col tnc-col-act">
-		    {'<span class="tnc-pill gray" title="' + _('Fee collected before this system; no fee order here') + '">' + _('Fees outside system') + '</span>' if en.fees_outside_system else '<a class="btn btn-sm btn-primary" data-action="receive" data-so="' + e(en.sales_order) + '">' + _('Receive Payment') + '</a>' if en.sales_order and pending > 0.5 else '<span class="tnc-pill green">' + _('Fully paid') + '</span>'}
+		    {'<span class="tnc-pill gray" title="' + _('Fee collected before this system; no fee order here') + '">' + _('Fees outside system') + '</span>' if en.fees_outside_system else '<a class="btn btn-sm btn-primary" data-action="receive" data-so="' + e(en.sales_order) + '">' + _('Receive Payment') + '</a>' if en.sales_order and pending > 0.5 else ('<span class="tnc-pill green">' + _('Free') + '</span>' if not en.sales_order and not flt(en.net_payable) else '<span class="tnc-pill green">' + _('Fully paid') + '</span>')}
 		    {'<a class="btn btn-sm btn-default" href="/app/sales-order/' + e(en.sales_order) + '">' + _('Sales Order') + '</a>' if en.sales_order else ''}
 		    <a class="btn btn-sm btn-default" href="/app/student-batch-enrollment/{e(en.name)}">{_('Enrolment')}</a>
 		  </div>

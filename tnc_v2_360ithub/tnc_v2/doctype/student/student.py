@@ -43,7 +43,7 @@ class Student(Document):
 			(digits, self.name or ""), as_dict=True)
 		if other:
 			o = other[0]
-			frappe.throw(_("Mobile {0} already belongs to student {1} ({2}, {3}). One mobile number can have only one student: open that student and use Enrol in Batch for a new batch.").format(
+			frappe.throw(_("Mobile {0} already belongs to student {1} ({2}, {3}). One mobile number can have only one student: open that student and use Add to another batch (or Enrol in Batch) for a new batch.").format(
 				self.mobile, o.student_name, frappe.utils.get_link_to_form("Student", o.name), o.status), frappe.DuplicateEntryError, title=_("Student already exists"))
 
 	def validate(self):
@@ -120,3 +120,17 @@ def release_hold(student, enrollment, remarks):
 	e.flags.ignore_permissions = True
 	e.save()
 	return {"status": e.status, "student_status": frappe.db.get_value("Student", student, "status")}
+
+
+def set_student_batches(student):
+	"""Student.batches (the Batch column of the Student list): the batches the student is running in
+	(Active / On Hold), oldest first; with none running, the last batch attended. Kept in step by the
+	admission (submit, cancel, status change)."""
+	if not student or not frappe.db.exists("Student", student):
+		return
+	rows = frappe.get_all("Student Batch Enrollment", filters={"student": student, "docstatus": 1}, fields=["batch", "status"], order_by="enrollment_date asc, creation asc")
+	running = [r.batch for r in rows if r.status in ("Active", "On Hold")]
+	names = running or [r.batch for r in rows][-1:]
+	value = ", ".join(dict.fromkeys(names))[:140] or None
+	if frappe.db.get_value("Student", student, "batches") != value:
+		frappe.db.set_value("Student", student, "batches", value, update_modified=False)

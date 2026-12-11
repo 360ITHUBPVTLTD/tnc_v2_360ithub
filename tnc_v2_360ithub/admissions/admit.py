@@ -44,6 +44,7 @@ def preview(enquiry, batch=None):
 	out["demo_fee_paid"] = summary_for_enquiry(enquiry)["paid"] if adjust else 0
 	out["form_received"] = bool(frappe.db.exists("Admission Form", {"enquiry": enquiry, "status": ["!=", "Rejected"]}))
 	out["existing_student"] = enq.student
+	out["email"] = enq.email or (frappe.db.get_value("Student", enq.student, "email") if enq.student else None)
 	from tnc_v2_360ithub.tnc_v2.doctype.student_enquiry.student_enquiry import find_matches
 	m = find_matches(enq.mobile)
 	out["duplicate_students"] = [s for s in m["students"] if s.name != enq.student]
@@ -125,14 +126,16 @@ def plan(enquiry, batch, number_of_installments=1, installment_gap_days=30, firs
 	paid_today = flt(paid_today)
 	if paid_today > grand + 0.5:
 		warnings.append({"kind": "error", "text": _("Amount paid today is more than the total payable.")})
+	from tnc_v2_360ithub.tnc_v2.doctype.student_batch_enrollment.student_batch_enrollment import needs_email
 	return {"fee": fee, "discount": disc, "demo_fee": demo, "net": net, "gst": gst, "grand_total": grand, "rows": rows, "warnings": warnings,
+		"mode": frappe.db.get_value("Student Batch", batch, "mode"), "email_required": needs_email(batch),
 		"batch_start": str(en.batch_start) if en.batch_start else None, "batch_end": str(en.batch_end) if en.batch_end else None,
 		"paid_today": paid_today, "pending_after": flt(grand - paid_today, 2), "can_admit": not any(w["kind"] == "error" for w in warnings)}
 
 
 @frappe.whitelist()
 def admit(enquiry, batch, number_of_installments=1, installment_gap_days=30, first_due_date=None, discount_type=None, discount_value=0,
-	discount_reason=None, gst_applicable=0, paid_today=0, mode_of_payment="Cash", reference_no=None, link_student=None, extra=None, send_form=1, confirm_beyond_batch=0, installments=None):
+	discount_reason=None, gst_applicable=0, paid_today=0, mode_of_payment="Cash", reference_no=None, link_student=None, extra=None, send_form=1, confirm_beyond_batch=0, installments=None, batch_change_confirmed=0):
 	"""Student + submitted enrolment + Sales Order + today's receipt + admission form link, in one go."""
 	from tnc_v2_360ithub.tnc_v2.doctype.student_enquiry.student_enquiry import convert_to_student, send_admission_link
 	from tnc_v2_360ithub.admissions.fees import receive_payment
@@ -159,9 +162,31 @@ def admit(enquiry, batch, number_of_installments=1, installment_gap_days=30, fir
 	running = _running_for(enquiry, link_student)
 	if running:
 		r = running[0]
-		frappe.throw(_("{0} is already enrolled in {1} ({2}, {3}). A new admission from an enquiry is not allowed while a batch is running. For another batch, open the student {4} and use Enrol in Batch.").format(
+		frappe.throw(_("{0} is already enrolled in {1} ({2}, {3}). A new admission from an enquiry is not allowed while a batch is running. For another batch, open the student {4} and use Add to another batch.").format(
 			r.student_name, r.batch, r.name, r.status, frappe.utils.get_link_to_form("Student", r.student)), title=_("Already enrolled"))
+	# an online batch needs the student's email (Google Meet attendance is matched on it): asked in the
+	# dialog like the name, checked before anything is created (TNC, 9 Dec 2026)
+	from tnc_v2_360ithub.tnc_v2.doctype.student_batch_enrollment.student_batch_enrollment import needs_email, set_student_email, student_email
+	email = ((extra or {}).get("email") or "").strip().lower()
+	if email:
+		frappe.utils.validate_email_address(email, throw=True)
+	known = email or enq.email or (student_email(link_student or enq.student) if (link_student or enq.student) else None)
+	if needs_email(batch) and not known:
+		frappe.throw(_("{0} is an online batch: please enter the student's email (the Google account used to join the class).").format(batch), title=_("Email required"))
+	if email and not enq.email:
+		enq.db_set("email", email, update_modified=False)  # goes on the enquiry too, and from there on the new student
+		enq.email = email
+	extra = {k: v for k, v in (extra or {}).items() if k != "email"}
+	# admitting into a batch other than the enquiry's: allowed (people change their mind) but only after the
+	# counsellor confirmed it; the enquiry then follows the admission, so the counts stay equal (TNC, 11 Dec 2026)
+	if enq.batch_interested and batch != enq.batch_interested:
+		if not cint(batch_change_confirmed):
+			frappe.throw(_("The enquiry is for {0}, but the admission is into {1}. Please confirm the change of batch.").format(enq.batch_interested, batch), title=_("Different batch"))
+		enq.add_comment("Info", _("Batch changed at admission from {0} to {1} by {2}.").format(enq.batch_interested, batch, frappe.utils.get_fullname(frappe.session.user)))
+		enq.db_set("batch_interested", batch, update_modified=False)
+		enq.batch_interested = batch
 	student = convert_to_student(enquiry, extra=extra, link_student=link_student)
+	set_student_email(student, email or enq.email)
 
 	# 2. the enrolment, generated instalments, submitted -> Sales Order
 	en, _enq = _draft_enrolment(enquiry, batch, number_of_installments, installment_gap_days, first_due_date, discount_type, discount_value, discount_reason, gst_applicable, installments)

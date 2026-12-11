@@ -233,6 +233,7 @@ frappe.pages["enquiry-overview"].on_page_load = function (wrapper) {
 		$body.html(`<div class="card empty-state"><span class="text-muted">${__("Loading…")}</span></div>`);
 		frappe.call({ method: M, args: { batch: state.batch, counsellor: state.counsellor, from_date: state.from, to_date: state.to } }).then((r) => {
 			const d = r.message || {};
+			state.last = d;
 			$body.html(render(d));
 			$body.find("[data-logcall]").on("click", (e) => { e.stopPropagation(); const $b = $(e.currentTarget); logCall($b.attr("data-logcall"), $b.attr("data-name"), null, $b.attr("data-plan"), $b.attr("data-due")); });
 			$body.find("[data-enq]").on("click", (e) => { if ($(e.target).closest("a, button").length) return; frappe.set_route("Form", "Student Enquiry", $(e.currentTarget).attr("data-enq")); });
@@ -243,6 +244,41 @@ frappe.pages["enquiry-overview"].on_page_load = function (wrapper) {
 			});
 			if (fCoun) $body.find("[data-coun]").on("click", (e) => { state.counsellor = $(e.currentTarget).attr("data-coun"); fCoun.set_value(state.counsellor); load(); });
 			const open = (x) => ["New", "Demo Scheduled", "Demo Attended"].includes(x.status);
+			// header notes: who makes "enrolled" differ from "converted enquiries"
+			$body.find("[data-gap]").on("click", (e) => {
+				frappe.xcall("tnc_v2_360ithub.admissions.enquiry_overview.enrolment_gap", { batch: state.batch }).then((g) => {
+					const x = frappe.utils.escape_html, add = g.came_in || [], away = g.went_out || [], dd = state.last || {};
+					const own = (dd.enrolled || 0) - add.length, B = `<b>${x(state.batch)}</b>`;
+					const sum = `<div style="padding:12px 16px;border-radius:10px;background:var(--blue-50,#eff6ff);color:var(--blue-700,#1d4ed8);line-height:1.8">
+						<div style="font-size:16px"><b>${dd.enrolled}</b> ${__("students are in {0}.", [B])}</div>
+						<div>• <b>${own}</b> ${__("of them enquired for {0}.", [B])}</div>
+						${add.length ? `<div>• <b>${add.length}</b> ${__("came from another batch (list 1 below).")}</div>` : ""}
+						${away.length ? `<div style="margin-top:6px">${__("Also, {0} people enquired for {1} but study in another batch (list 2). They are counted in this batch's Converted enquiries, not in its students.", [`<b>${away.length}</b>`, B])}</div>` : ""}</div>`;
+					const t1 = add.length ? `<h5 style="margin-top:16px">1 · ${__("In {0}, came from another batch", [B])} (${add.length})</h5>
+						<table class="table table-bordered"><thead><tr><th>${__("Student")}</th><th>${__("Mobile")}</th><th>${__("How they got here")}</th><th>${__("Enquired for")}</th><th>${__("Also in")}</th></tr></thead><tbody>
+						${add.map((r) => `<tr><td><a href="/app/student/${encodeURIComponent(r.student)}" target="_blank"><b>${x(r.student_name || r.student)}</b></a></td><td>${x(r.mobile || "")}</td><td>${x(r.how)}</td><td>${x(r.enquiry_batch)}</td><td>${x(r.also_in)}</td></tr>`).join("")}</tbody></table>` : "";
+					const t2 = away.length ? `<h5 style="margin-top:16px">2 · ${__("Enquired for {0}, study in another batch", [B])} (${away.length})</h5>
+						<table class="table table-bordered"><thead><tr><th>${__("Student")}</th><th>${__("Mobile")}</th><th>${__("Why")}</th><th>${__("Now in")}</th></tr></thead><tbody>
+						${away.map((r) => `<tr><td>${r.student ? `<a href="/app/student/${encodeURIComponent(r.student)}" target="_blank"><b>${x(r.student_name || r.student)}</b></a>` : x(r.student_name || "")}</td><td>${x(r.mobile || "")}</td><td>${x(r.why)}</td><td>${x(r.now_in)}</td></tr>`).join("")}</tbody></table>` : "";
+					const rows = add.concat(away);
+					const html = sum + t1 + t2;
+					// a search box over the lists: they grow as counsellors use Change batch
+					const dlg = new frappe.ui.Dialog({ title: __("Students of {0} from other batches", [state.batch]), size: "large",
+						fields: [{ fieldtype: "HTML", fieldname: "body" }] });
+					dlg.fields_dict.body.$wrapper.html(`${html}<input type="search" class="form-control gap-search" placeholder="${__("Search name, mobile or batch")}" style="margin:6px 0 6px">
+						<div class="gap-count small text-muted"></div>`);
+					const $w = dlg.fields_dict.body.$wrapper;
+					$w.find(".gap-search").insertAfter($w.find("div").first()); $w.find(".gap-count").insertAfter($w.find(".gap-search"));
+					$w.find(".gap-search").on("input", (ev) => {
+						const q = (ev.target.value || "").toLowerCase().replace(/\s+/g, "");
+						let shown = 0;
+						$w.find("tbody tr").each((i, tr) => { const hit = !q || $(tr).text().toLowerCase().replace(/\s+/g, "").includes(q); $(tr).toggle(hit); shown += hit ? 1 : 0; });
+						$w.find(".gap-count").text(q ? __("{0} of {1} student(s)", [shown, rows.length]) : "");
+					});
+					dlg.show();
+					setTimeout(() => $w.find(".gap-search").trigger("focus"), 300);
+				});
+			});
 			$body.find("[data-pop]").on("click", (e) => {
 				// each list matches its card: the period's own enquiries (P); only due today / overdue also
 				// take older enquiries whose follow-up falls due now (E), as their cards do
@@ -283,7 +319,7 @@ frappe.pages["enquiry-overview"].on_page_load = function (wrapper) {
 	function render(d) {
 		const title = d.batch ? (d.batch.batch_name || d.batch.name) : !d.manager ? __("My enquiries") : d.counsellor ? (d.counsellor_name || d.counsellor) : __("All enquiries");
 		const meta = [
-			d.batch ? `${esc(d.batch.mode || "")} · ${esc(d.batch.status || "")}${d.enrolled != null ? ` · ${d.enrolled} ${__("enrolled")}${d.batch.seats ? ` / ${d.batch.seats} ${__("seats")}` : ""}` : ""}` : "",
+			d.batch ? `${esc(d.batch.mode || "")} · ${esc(d.batch.status || "")}${d.enrolled != null ? ` · ${d.enrolled} ${__("enrolled")}${!d.from_date && d.enrolled !== d.converted && (d.enrolled_other || d.converted_elsewhere) ? ` · <a data-gap="both" style="color:inherit;text-decoration:underline;cursor:pointer">${__("see who came from other batches")}</a>` : ""}${d.batch.seats ? ` / ${d.batch.seats} ${__("seats")}` : ""}` : ""}` : "",
 			d.counsellor && (d.batch || !d.manager) ? `${__("Counsellor")}: ${esc(d.counsellor_name || d.counsellor)}` : "",
 			!d.batch && !d.counsellor ? __("every batch and counsellor") : "",
 			d.from_date ? (d.from_date === d.to_date ? `${__("enquired on")} ${dUser(d.from_date)}` : `${__("enquired")} ${dUser(d.from_date)} – ${dUser(d.to_date)}`) : __("all time"),
@@ -305,7 +341,7 @@ frappe.pages["enquiry-overview"].on_page_load = function (wrapper) {
 				${kpi(d.demo_attended, __("Hot leads · demo attended, not yet admitted"), d.demo_attended ? "hot" : "info", "flame", "demo")}
 				${kpi(d.open, __("Remaining to work on") + `<br><small>${__("{0} new · {1} demo scheduled · {2} demo attended", [d.open_new, d.open_scheduled, d.demo_attended])}</small>`, d.open ? "warn" : "good", "phone", "open")}
 				${kpi(d.total, __("Total enquiries") + `<br><small>${__("= remaining + converted + lost")}</small>`, "info", "inbox", "all")}
-				${kpi(d.converted, __("Converted · admissions"), d.converted ? "good" : "info", "check", "converted")}
+				${kpi(d.converted, __("Converted enquiries"), d.converted ? "good" : "info", "check", "converted")}
 				${kpi(d.rate + "%", __("Conversion rate"), rateCls(d.rate, d.total), "percent")}
 				${kpi(d.lost, __("Lost"), d.lost ? "bad" : "good", "x", "lost")}
 			</div>

@@ -58,6 +58,7 @@
   "tab_admissions",
   "admissions_section",
   "admit_users",
+  "admission_validity_months",
   "overview_users",
   "demo_fee_section",
   "demo_fee_amount",
@@ -417,6 +418,13 @@
    "label": "Counsellors who can admit",
    "options": "Timesheet Approver",
    "description": "Only these users see the Admit button on a Student Enquiry and can admit a student end to end (student, enrolment, fee order, payment, admission form link). TNC Manager, TNC Super Admin and Administrator always can. Nobody else can admit while the list is empty."
+  },
+  {
+   "fieldname": "admission_validity_months",
+   "fieldtype": "Int",
+   "label": "Admission valid for (months)",
+   "default": "12",
+   "description": "Counted from the admission date. Within it the student can be shifted to the next batch of the same course without a new fee (Student > Shift to next batch), any number of times. Shifting never extends it. After it the student finishes the batch they are in; a further batch needs a new admission with a fee."
   },
   {
    "fieldname": "overview_users",

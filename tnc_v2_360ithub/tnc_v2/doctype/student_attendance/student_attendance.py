@@ -7,6 +7,12 @@ from frappe.model.document import Document
 
 
 class StudentAttendance(Document):
+	def autoname(self):
+		# one row per admission per day. A student in two batches (Advance Live + High Yield) with a class
+		# in both on the same day gets a second row, named with the admission; the first keeps the usual name.
+		name = f"ATT-{self.student}-{frappe.utils.getdate(self.date)}"
+		self.name = f"{name}-{self.enrollment}" if frappe.db.exists("Student Attendance", name) else name
+
 	def validate(self):
 		# Rows are built by the machine job; staff may only change the status, with a reason.
 		before = self.get_doc_before_save()

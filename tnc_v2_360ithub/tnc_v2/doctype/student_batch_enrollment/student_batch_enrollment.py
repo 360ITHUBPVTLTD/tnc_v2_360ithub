@@ -19,7 +19,13 @@ class StudentBatchEnrollment(Document):
 	# ---- amounts -------------------------------------------------------------
 	def validate(self):
 		self.set_batch_window()
-		if self.fees_outside_system:
+		if self.docstatus == 0:
+			self.set_valid_till()
+		if self.flags.shift:
+			# Shift to next batch: the fee, discount, instalments and fee order are the old admission's,
+			# copied as they are (admissions/shift.py); nothing is recalculated or charged again
+			pass
+		elif self.fees_outside_system:
 			# enrolled before this system: no order, no instalments, amounts kept at zero
 			self.discount_type = None; self.discount_value = 0; self.discount_amount = 0
 			self.demo_fee_adjusted = 0; self.net_payable = 0; self.gst_applicable = 0; self.taxes_and_charges = None
@@ -39,6 +45,22 @@ class StudentBatchEnrollment(Document):
 			self.hold_reason = None; self.hold_type = None; self.hold_on = None
 		if not self.is_new() or self.docstatus == 0:
 			self.block_duplicate_ongoing()
+		if self.docstatus == 0:
+			self.require_email_for_online()
+
+	def set_valid_till(self):
+		"""Admission date + TNC Settings > Admission valid for (months). Set once: a shift copies it and a
+		free extra batch (Add to another batch > No fee) takes it from the paid admission it comes with."""
+		if self.valid_till:
+			return
+		if self.flags.free_admission:
+			paid = [r for r in running_enrolments(same_person(self.student), exclude=self.name)]
+			dates = [frappe.db.get_value("Student Batch Enrollment", r.name, "valid_till") for r in paid]
+			dates = [d for d in dates if d]
+			if dates:
+				self.valid_till = max(dates)
+				return
+		self.valid_till = valid_till_for(self.enrollment_date or nowdate())
 
 	def validate_hold(self):
 		"""A hold needs a type; releasing one needs remarks (why); any staff member who can open the
@@ -67,6 +89,11 @@ class StudentBatchEnrollment(Document):
 	def on_update_after_submit(self):
 		from tnc_v2_360ithub.attendance.daily import sync_student_status
 		sync_student_status(self.student)
+		self.sync_student_batches()
+
+	def sync_student_batches(self):
+		from tnc_v2_360ithub.tnc_v2.doctype.student.student import set_student_batches
+		set_student_batches(self.student)
 
 	def set_batch_window(self):
 		if not self.batch:
@@ -95,6 +122,10 @@ class StudentBatchEnrollment(Document):
 		if self.docstatus == 0:
 			from tnc_v2_360ithub.admissions.demo_fee import adjustable_for_student
 			self.demo_fee_adjusted, _rows = adjustable_for_student(self.student) if self.student else (0, [])
+			if self.flags.free_admission:
+				# a batch given free (Student > Add to another batch > No fee): the whole fee is waived and
+				# the demo fee stays available for a batch the student pays for
+				self.demo_fee_adjusted = 0
 		if flt(self.discount_amount) + flt(self.demo_fee_adjusted) > fee:
 			frappe.throw(_("Discount plus demo fee adjustment cannot exceed the fee"))
 		self.net_payable = flt(fee - flt(self.discount_amount) - flt(self.demo_fee_adjusted), 2)
@@ -154,27 +185,50 @@ class StudentBatchEnrollment(Document):
 			self.enrollment_type = "Rejoining"
 			self.previous_enrollment = self.previous_enrollment or done[0].name
 
+	def require_email_for_online(self):
+		"""An online batch runs on Google Meet and attendance is matched on the student's email, so a new
+		admission into an Online / Hybrid batch needs the email on the student: Admit, Add to another
+		batch, the form, imports, API (TNC, 9 Dec 2026). Students enrolled by the office with fees
+		outside the system, and corrected copies of an admission, are not stopped."""
+		if self.amended_from or self.fees_outside_system or self.flags.shift or not self.batch or not self.student:
+			return  # a shift continues the same batch line: the student was already let in without one
+		if not needs_email(self.batch):
+			return
+		if not student_email(self.student):
+			frappe.throw(_("{0} is an online batch: the student's email (the Google account used to join the class) is required. Fill Email on the student {1} first.").format(
+				self.batch, frappe.utils.get_link_to_form("Student", self.student)), title=_("Email required"))
+
 	def block_duplicate_ongoing(self):
 		"""One running admission per person. While this student (or another Student with the same mobile)
-		is running in any batch, no new admission is saved: same batch or another, from any screen,
-		import or API. To move a student, first set the running admission to Left or Completed.
+		is running in any batch, no new admission is saved from any screen, import or API.
+		The one way into a second running batch is Student > Add to another batch (TNC, 9 Dec 2026: an
+		Advance Live student also gets High Yield): it asks fee Yes/No and confirms, and sets
+		flags.additional_batch. Even then the same batch twice is refused.
 		An amendment (the corrected copy of a cancelled admission) replaces it and is allowed."""
 		if self.amended_from:
 			return
 		running = running_enrolments(same_person(self.student), exclude=self.name)
+		if self.flags.additional_batch:
+			running = [r for r in running if r.batch == self.batch]
 		if running:
 			r = running[0]
-			frappe.throw(_("{0} is already enrolled in {1} ({2}, {3}). A new admission is not allowed while a batch is running. To move the student, first set {2} to Left or Completed.").format(
-				r.student_name, r.batch, r.name, r.status), frappe.DuplicateEntryError, title=_("Already enrolled"))
+			if r.batch == self.batch:
+				frappe.throw(_("{0} is already enrolled in {1} ({2}, {3}). The same batch cannot be given twice.").format(
+					r.student_name, r.batch, r.name, r.status), frappe.DuplicateEntryError, title=_("Already enrolled"))
+			frappe.throw(_("{0} is already enrolled in {1} ({2}, {3}). For one more batch, open the student {4} and use Add to another batch. To move the student instead, first set {2} to Left or Completed.").format(
+				r.student_name, r.batch, r.name, r.status, frappe.utils.get_link_to_form("Student", r.student)), frappe.DuplicateEntryError, title=_("Already enrolled"))
 
 	# ---- submit: the Sales Order ---------------------------------------------
 	def on_submit(self):
+		self.sync_student_batches()
 		if self.fees_outside_system:
 			return
-		if not self.sales_order:
+		# a free admission (fee fully waived, e.g. High Yield given free to an Advance Live student) has nothing
+		# to collect: no order, so no reminders and no Fee Hold
+		if not self.sales_order and flt(self.net_payable) > 0:
 			so = self.make_sales_order()
 			self.db_set("sales_order", so.name)
-		if flt(self.demo_fee_adjusted):
+		if flt(self.demo_fee_adjusted) and not self.flags.shift:
 			from tnc_v2_360ithub.admissions.demo_fee import mark_adjusted
 			mark_adjusted(self)
 		if self.amended_from:
@@ -182,10 +236,12 @@ class StudentBatchEnrollment(Document):
 			# recorded stays with the student's enrolment, it does not stay behind on the cancelled one
 			frappe.db.sql("update `tabStudent Attendance` set enrollment = %s where enrollment = %s", (self.name, self.amended_from))
 		# first paid-for enrolment ends the trial
-		if frappe.db.get_value("Student", self.student, "status") == "Enrolment Pending":
+		# and a new or shifted batch brings a Completed student back
+		if frappe.db.get_value("Student", self.student, "status") in ("Enrolment Pending", "Completed"):
 			frappe.db.set_value("Student", self.student, "status", "Active", update_modified=False)
 
 	def on_cancel(self):
+		self.sync_student_batches()
 		from tnc_v2_360ithub.admissions.demo_fee import unmark_adjusted
 		unmark_adjusted(self)
 		if self.sales_order:
@@ -251,6 +307,38 @@ class StudentBatchEnrollment(Document):
 		so.insert()
 		so.submit()
 		return so
+
+
+def valid_till_for(admission_date):
+	"""The last day an admission made on `admission_date` can be shifted to a next batch without a new fee."""
+	from frappe.utils import add_months, cint
+	months = cint(frappe.db.get_single_value("TNC Settings", "admission_validity_months")) or 12
+	return add_months(getdate(admission_date), months)
+
+
+def needs_email(batch):
+	"""True for a batch taught online (Online / Hybrid): the student's email is mandatory at admission."""
+	return (frappe.db.get_value("Student Batch", batch, "mode") or "") in ("Online", "Hybrid")
+
+
+def student_email(student):
+	"""The email attendance is matched on: Google Meet Email, else Email."""
+	e = frappe.db.get_value("Student", student, ["meet_email", "email"], as_dict=True) or {}
+	return (e.get("meet_email") or e.get("email") or "").strip()
+
+
+def set_student_email(student, email):
+	"""Save a typed email on the student (validated). An email the student already has is not overwritten."""
+	email = (email or "").strip().lower()
+	if not email:
+		return
+	frappe.utils.validate_email_address(email, throw=True)
+	if student_email(student):
+		return
+	doc = frappe.get_doc("Student", student)
+	doc.email = email
+	doc.flags.ignore_permissions = True
+	doc.save()
 
 
 def same_person(student=None, mobile=None):

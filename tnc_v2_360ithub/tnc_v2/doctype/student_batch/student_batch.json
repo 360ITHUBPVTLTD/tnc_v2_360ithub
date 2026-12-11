@@ -13,6 +13,7 @@
   "course",
   "course_name",
   "mode",
+  "previous_batch",
   "cb1",
   "status",
   "standard_fee",
@@ -70,6 +71,13 @@
    "options": "Offline\nOnline\nHybrid"
   },
   {
+   "fieldname": "previous_batch",
+   "fieldtype": "Link",
+   "options": "Student Batch",
+   "label": "Next batch of",
+   "description": "The batch this one continues (e.g. Advance Live 13.0 is the next batch of Advance Live 12.0). Students of that batch can be shifted here without a new fee (Student > Shift to next batch). Leave empty for a new kind of batch."
+  },
+  {
    "fieldname": "cb1",
    "fieldtype": "Column Break"
   },
@@ -80,7 +88,8 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Status",
-   "options": "Upcoming\nOngoing\nCompleted"
+   "options": "Upcoming\nOngoing\nCompleted",
+   "description": "Set from the dates: Upcoming before the Start Date, Ongoing from it (updated every night). Completed is chosen by hand when the batch ends; it completes every student in it, after a confirmation."
   },
   {
    "description": "Copied from the course; change it here for this batch only.",

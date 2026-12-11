@@ -139,7 +139,7 @@ def _rows(batch=None, counsellor=None, student=None, enrollment=None, today=None
 		left join `tabStudent Batch` b on b.name = e.batch
 		left join `tabStudent` st on st.name = e.student
 		left join `tabUser` u on u.name = st.counsellor
-		where e.docstatus = 1 and e.status in ('Active', 'On Hold') and ifnull(e.sales_order, '') != ''
+		where e.docstatus = 1 and e.status in ('Active', 'On Hold', 'Completed') and ifnull(e.sales_order, '') != ''
 		{("and " + " and ".join(cond)) if cond else ""}
 		order by e.student_name""", args, as_dict=True)
 	if not enrols:
