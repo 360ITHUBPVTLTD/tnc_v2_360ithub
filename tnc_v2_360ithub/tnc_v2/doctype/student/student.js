@@ -63,6 +63,16 @@ frappe.ui.form.on("Student", {
 					frappe.call({ method: "tnc_v2_360ithub.admissions.shift.options", args: { student: frm.doc.name } }).then((rs) => tnc_batch_choice(frm, o, rs.message || {}));
 				}).addClass("btn-primary"));
 			});
+			if (frappe.user.has_role(["System Manager", "TNC Super Admin", "TNC Manager"])) {
+				frm.add_custom_button(__("Add to eSSL machines"), () => frappe.confirm(
+					__("Send {0} to the eSSL machines now? If there is no Biometric ID yet, the next number is given.", [frappe.utils.escape_html(frm.doc.student_name)]),
+					() => frappe.call({ method: "tnc_v2_360ithub.essl.add_student", args: { student: frm.doc.name }, freeze: true, freeze_message: __("Sending to eSSL…") }).then((r) => {
+						const l = r.message || {};
+						frappe.msgprint({ title: __("eSSL"), indicator: l.status === "Success" ? "green" : "orange",
+							message: `${__("Status")}: <b>${frappe.utils.escape_html(l.status || "")}</b><br>${__("Biometric ID")}: <b>${frappe.utils.escape_html(l.employee_code || "")}</b><br><span class="small">${frappe.utils.escape_html(l.response || "")}</span><br>${l.status === "Success" ? __("Now enrol the fingerprint at the machine under this number.") : ""}` });
+						frm.reload_doc();
+					})), __("View"));
+			}
 			frm.add_custom_button(__("Add Follow-up"), () => {
 				frappe.new_doc("Student Follow-Up", { reference_type: "Student", reference_name: frm.doc.name });
 			});
@@ -124,11 +134,13 @@ frappe.ui.form.on("Student", {
 });
 
 // Student > Add to another batch: batch, "Extra fee? Yes / No", then a confirmation with the exact result
-function tnc_add_to_batch(frm, o) {
+function tnc_add_to_batch(frm, o, rejoin) {
 	if (!o.can_admit) {
 		frappe.msgprint({ title: __("Not allowed"), indicator: "red", message: __("You are not allowed to admit students. Ask a manager to add you under TNC Settings > Admissions > Counsellors who can admit.") });
 		return;
 	}
+	// rejoin: validity over, the student leaves the old batch and joins its next batch as a new admission
+	if (rejoin) o = Object.assign({}, o, { batches: (o.batches || []).filter((b) => rejoin.batches.includes(b.name)) });
 	if (!(o.batches || []).length) { frappe.msgprint(__("There is no other open batch to add this student to.")); return; }
 	const esc = frappe.utils.escape_html, money = (v) => format_currency(v, "INR", 0);
 	const by_name = {}; o.batches.forEach((b) => { by_name[b.name] = b; });
@@ -158,11 +170,11 @@ function tnc_add_to_batch(frm, o) {
 	};
 	let d;
 	d = new frappe.ui.Dialog({
-		title: __("Add {0} to another batch", [frm.doc.student_name]),
+		title: rejoin ? __("Rejoin {0} in the next batch, new admission", [frm.doc.student_name]) : __("Add {0} to another batch", [frm.doc.student_name]),
 		fields: [
 			{ fieldtype: "HTML", options: `<div style="padding:8px 12px;border-radius:6px;background:#dbeafe;color:#1e3a8a;margin-bottom:10px">
 				<b>${esc(frm.doc.student_name)}</b> · ${esc(frm.doc.mobile || "")}<div class="small" style="margin-top:4px">${__("Already in:")}<ul style="margin:2px 0 0 18px;padding:0">${now}</ul></div></div>` },
-			{ fieldname: "batch", fieldtype: "Select", label: __("Batch to add"), reqd: 1, options: [""].concat(o.batches.map((b) => b.name)),
+			{ fieldname: "batch", fieldtype: "Select", label: rejoin ? __("New batch") : __("Batch to add"), reqd: 1, options: [""].concat(o.batches.map((b) => b.name)), default: rejoin && o.batches.length === 1 ? o.batches[0].name : undefined,
 			  onchange() {
 				const b = by_name[d.get_value("batch")];
 				d.fields_dict.batch_info.$wrapper.html(b ? `<div class="small text-muted" style="margin:-6px 0 8px">${esc(b.course_name || "")} · ${esc(b.mode || "")} · ${__("batch fee {0}", [`<b>${money(b.standard_fee)}</b>`])}</div>` : "");
@@ -202,12 +214,16 @@ function tnc_add_to_batch(frm, o) {
 				<tr><td class="text-muted" style="padding:3px 14px 3px 0">${__("Add to batch")}</td><td><b>${esc(b.name)}</b></td></tr>
 				<tr><td class="text-muted" style="padding:3px 14px 3px 0">${__("Fee")}</td><td>${fee_line}</td></tr>
 				<tr><td class="text-muted" style="padding:3px 14px 3px 0;vertical-align:middle">${__("Student pays")}</td><td><span style="font-size:26px;font-weight:800;color:${free ? "var(--green-700,#15803d)" : "var(--blue-700,#1d4ed8)"}">${money(free ? 0 : flt(b.standard_fee) - disc)}</span></td></tr>
-				<tr><td class="text-muted" style="padding:3px 14px 3px 0">${__("Stays in")}</td><td>${o.running.map((x) => esc(x.batch)).join(", ")}</td></tr></table>
-				<p class="text-muted small">${__("The student stays one record; this adds one more batch to it.")}</p>`,
+				${rejoin
+					? `<tr><td class="text-muted" style="padding:3px 14px 3px 0">${__("Leaves")}</td><td><b>${esc(rejoin.from_batch)}</b> ${__("(closed as Completed; any fee pending there stays to collect)")}</td></tr>
+					   <tr><td class="text-muted" style="padding:3px 14px 3px 0">${__("New validity")}</td><td>${__("a fresh period from today (TNC Settings)")}</td></tr></table>
+					   <p class="text-muted small">${__("Same student and enquiry; this is a new admission (Rejoining) with its own fee.")}</p>`
+					: `<tr><td class="text-muted" style="padding:3px 14px 3px 0">${__("Stays in")}</td><td>${o.running.map((x) => esc(x.batch)).join(", ")}</td></tr></table>
+					   <p class="text-muted small">${__("The student stays one record; this adds one more batch to it.")}</p>`}`,
 				() => {
 					frappe.call({ method: "tnc_v2_360ithub.admissions.add_batch.add", freeze: true, freeze_message: __("Adding to batch..."),
 						args: { student: frm.doc.name, batch: v.batch, extra_fee: v.extra_fee, free_reason: v.free_reason, discount_type: v.discount_type, discount_value: v.discount_value,
-							discount_reason: v.discount_reason, number_of_installments: v.number_of_installments, installment_gap_days: v.installment_gap_days, first_due_date: v.first_due_date, email: v.email } })
+							discount_reason: v.discount_reason, number_of_installments: v.number_of_installments, installment_gap_days: v.installment_gap_days, first_due_date: v.first_due_date, email: v.email, rejoin_from: rejoin ? rejoin.enrollment : null } })
 						.then((res) => {
 							const x = res.message; d.hide();
 							frappe.show_alert({ message: x.free ? __("Added to {0}, free", [x.batch]) : __("Added to {0}, fee {1}. Receive the payment below.", [x.batch, money(x.net_payable)]), indicator: "green" }, 7);
@@ -278,9 +294,20 @@ function tnc_shift_batch(frm, so) {
 		const nb = a.next_batches.find((b) => b.name === d.get_value("batch"));
 		const valid = a.valid_till ? dt(a.valid_till) : __("not set");
 		d.fields_dict.info.$wrapper.html(a.expired
-			? `<div style="padding:10px 14px;border-radius:8px;background:var(--red-50,#fef2f2);color:var(--red-700,#b91c1c);font-weight:600">${__("Validity ended on {0}. The student can finish {1}; a new batch needs a new admission with a fee.", [valid, esc(a.batch)])}</div>`
+			? `<div style="padding:10px 14px;border-radius:8px;background:var(--red-50,#fef2f2);color:var(--red-700,#b91c1c);font-weight:600">${__("Validity ended on {0}. The student can finish {1}. To join the next batch, press Rejoin with a new fee: same student and enquiry, a new admission with its own fee.", [valid, esc(a.batch)])}</div>`
 			: `<div class="small" style="padding:8px 12px;border-radius:8px;background:var(--blue-50,#eff6ff);color:var(--blue-700,#1d4ed8)">${__("Now in {0} · valid till {1} · no new fee", [`<b>${esc(a.batch)}</b>`, `<b>${valid}</b>`])}${nb ? `<br>${__("{0} runs {1} to {2}", [esc(nb.name), dt(nb.starting_date), dt(nb.actual_ending_date)])}` : ""}</div>`);
 		d.get_primary_btn().prop("disabled", !!a.expired);
+		// validity over: the way on is a new admission in the next batch, with a fee (same student and enquiry)
+		const $rj = d.$wrapper.find(".tnc-rejoin");
+		if (a.expired) {
+			if (!$rj.length) $(`<button class="btn btn-default btn-sm tnc-rejoin" style="margin-right:8px">${__("Rejoin with a new fee")}</button>`).insertBefore(d.get_primary_btn())
+				.on("click", () => {
+					const cur = by[d.get_value("enrollment")];
+					d.hide();
+					frappe.call({ method: "tnc_v2_360ithub.admissions.add_batch.options", args: { student: frm.doc.name, include_next: 1 } }).then((r) =>
+						tnc_add_to_batch(frm, r.message || {}, { enrollment: cur.name, from_batch: cur.batch, batches: cur.next_batches.map((b) => b.name) }));
+				});
+		} else $rj.remove();
 	};
 	d.show();
 	refresh();

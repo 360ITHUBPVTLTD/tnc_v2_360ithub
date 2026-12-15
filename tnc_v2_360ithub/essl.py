@@ -1,0 +1,234 @@
+# Copyright (c) 2026, 360ITHub and contributors
+"""eSSL biometric machines (eBioserver web service), driven from the system (TNC, 11 Dec 2026):
+
+- a student admitted into an offline batch is added to the eSSL server under their Biometric ID
+  (UpdateEmployee; the fingerprint is still enrolled at the machine);
+- Fee Hold set -> blocked on every machine of the location (DeviceCommand_BlockUnBlockUser);
+- fee received / hold released -> unblocked at once, unless another admission of theirs is still on Fee Hold.
+
+Nothing is sent while TNC Settings > Send to eSSL is off. While "Test: only these Biometric IDs" has
+codes, only those are sent. Every call is an eSSL Sync Log row; a failed one is retried by the
+scheduler. Calls run in the background after the save commits, so a slow machine never blocks a
+counsellor."""
+import html
+import re
+
+import frappe
+from frappe import _
+from frappe.utils import cint, now_datetime
+
+NS = "http://tempuri.org/"
+MAX_ATTEMPTS = 5
+
+
+def _settings():
+	s = frappe.get_cached_doc("TNC Settings")
+	return frappe._dict(enabled=cint(s.get("essl_enabled")), url=(s.get("essl_url") or "").strip(), user=(s.get("essl_username") or "").strip(),
+		password=s.get_password("essl_password", raise_exception=False) if s.get("essl_password") else "",
+		location=(s.get("essl_location") or "").strip(), only={c.strip() for c in re.split(r"[,\s]+", s.get("essl_only_codes") or "") if c.strip()})
+
+
+def _call(op, **params):
+	"""One SOAP call; returns the Result text. Raises on a transport error."""
+	import requests
+	s = _settings()
+	if not (s.url and s.user):
+		raise frappe.ValidationError(_("eSSL web service URL and username are not set in TNC Settings."))
+	body = "".join(f"<{k}>{html.escape(str(v))}</{k}>" for k, v in params.items())
+	envelope = ('<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+		'xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+		f'<{op} xmlns="{NS}"><UserName>{html.escape(s.user)}</UserName><Password>{html.escape(s.password or "")}</Password>{body}</{op}>'
+		"</soap:Body></soap:Envelope>")
+	r = requests.post(s.url, data=envelope.encode(), timeout=30,
+		headers={"Content-Type": "text/xml; charset=utf-8", "SOAPAction": f'"{NS}{op}"'})
+	r.raise_for_status()
+	m = re.search(rf"<{op}Result>(.*?)</{op}Result>", r.text, re.S)
+	if m:
+		return html.unescape(m.group(1)).strip()
+	if re.search(rf"<{op}Result\s*/>", r.text):
+		return ""  # the server answered with an empty result
+	return r.text[:500]
+
+
+def _ok(reply):
+	"""The server answers in words; anything mentioning a failure counts as failed."""
+	t = (reply or "").lower()
+	return bool(t) and not any(w in t for w in ("fail", "error", "invalid", "not found", "exception"))
+
+
+def devices():
+	"""Machine serials of the configured location, from the eSSL server ('name,serial,location;...')."""
+	reply = _call("GetDeviceList", Location=_settings().location)
+	out = []
+	for part in (reply or "").split(";"):
+		bits = [b.strip() for b in part.split(",")]
+		if len(bits) >= 2 and bits[1]:
+			out.append(frappe._dict(name=bits[0], serial=bits[1], location=bits[2] if len(bits) > 2 else ""))
+	return out
+
+
+# ---------------------------------------------------------------------------
+# queueing
+# ---------------------------------------------------------------------------
+
+def _queue(student, action, reason):
+	"""Log the wish and send it in the background after commit. Returns the log name, or None when off."""
+	s = _settings()
+	if not s.enabled:
+		return None
+	code = (frappe.db.get_value("Student", student, "biometric_id") or "").strip()
+	log = frappe.get_doc({"doctype": "eSSL Sync Log", "student": student, "employee_code": code, "action": action, "reason": reason, "status": "Pending"})
+	# testing: the list may name Biometric IDs or Student IDs; everyone else is skipped
+	allowed = not s.only or student in s.only or (code and code in s.only)
+	if not allowed:
+		log.status = "Skipped"; log.response = _("Testing: this student / Biometric ID is not in TNC Settings > Test: only these Biometric IDs.")
+	elif not code and action == "Add":
+		pass  # a new offline student: the next Biometric ID is given when the job runs (see run)
+	elif not code:
+		log.status = "Skipped"; log.response = _("The student has no Biometric ID. Fill it on the student, then add them again.")
+	elif False:
+		log.status = "Skipped"; log.response = _("Testing: this Biometric ID is not in TNC Settings > Test: only these Biometric IDs.")
+	log.insert(ignore_permissions=True)
+	if log.status == "Pending" and not frappe.flags.essl_now:
+		frappe.enqueue("tnc_v2_360ithub.essl.run", queue="short", log=log.name, enqueue_after_commit=True)
+	return log.name
+
+
+def run(log):
+	"""Send one logged action to the eSSL server (background job and retries)."""
+	l = frappe.get_doc("eSSL Sync Log", log)
+	if l.status == "Success" or not _settings().enabled:
+		return
+	l.attempts = cint(l.attempts) + 1
+	l.last_tried = now_datetime()
+	try:
+		if l.action == "Add":
+			if not l.employee_code:
+				l.employee_code = assign_biometric_id(l.student)
+			name = frappe.db.get_value("Student", l.student, "student_name") or l.employee_code
+			reply = _call("UpdateEmployee", EmployeeCode=l.employee_code, EmployeeName=name[:40], EmployeeLocation=_settings().location,
+				EmployeeRole="Normal User", EmployeeVerificationType="0")
+			l.status = "Success" if _ok(reply) else "Failed"
+			l.response = reply
+		else:
+			block = l.action == "Block"
+			replies, good = [], True
+			machines = devices()
+			if not machines:
+				raise frappe.ValidationError(_("No machines found for location {0} on the eSSL server.").format(_settings().location))
+			for d in machines:
+				reply = _call("DeviceCommand_BlockUnBlockUser", DeviceSerialNumber=d.serial, EmployeeCode=l.employee_code, BlockUser="true" if block else "false")
+				# the server answers a device command with an empty result once it has queued it for the machine
+				replies.append(f"{d.name} ({d.serial}): {reply or 'command queued'}")
+				good = good and (reply == "" or _ok(reply))
+			l.device = ", ".join(d.serial for d in machines)
+			l.status = "Success" if good else "Failed"
+			l.response = "\n".join(replies)
+	except Exception as e:
+		l.status = "Failed"
+		l.response = f"{type(e).__name__}: {e}"[:1000]
+	l.flags.ignore_permissions = True
+	l.save()
+	frappe.db.commit()
+
+
+def next_biometric_id():
+	"""The next free Biometric ID: one above the highest number in use on the eSSL server or in the system
+	(employee codes like EMP00007 are not numbers and are left out)."""
+	server = [int(c) for c in re.split(r"[,\s]+", _call("GetEmployeeCodes", EmployeeLocation="") or "") if c.strip().isdigit()]
+	system = [int(c) for c in frappe.get_all("Student", filters={"biometric_id": ["is", "set"]}, pluck="biometric_id") if str(c).strip().isdigit()]
+	return str(max(server + system + [0]) + 1)
+
+
+def assign_biometric_id(student):
+	"""Give a new offline student the next Biometric ID and save it on the Student (TNC, 15 Dec 2026:
+	no one adds people on the machines by hand any more, the system numbers them)."""
+	current = (frappe.db.get_value("Student", student, "biometric_id") or "").strip()
+	if current:
+		return current
+	code = next_biometric_id()
+	frappe.db.set_value("Student", student, "biometric_id", code, update_modified=False)
+	frappe.get_doc("Student", student).add_comment("Info", _("Biometric ID {0} given by the system for the eSSL machines. Enrol the fingerprint at the machine under this number.").format(code))
+	return code
+
+
+@frappe.whitelist()
+def add_student(student):
+	"""Student > Add to eSSL machines: send this student now (a skipped one, or the test student once listed).
+	Gives the Biometric ID first when the student has none."""
+	frappe.only_for(("System Manager", "TNC Super Admin", "TNC Manager"))
+	if not _settings().enabled:
+		frappe.throw(_("Switch on 'Send to eSSL' in TNC Settings first."))
+	running_offline = [b for b in frappe.get_all("Student Batch Enrollment", filters={"student": student, "docstatus": 1, "status": ["in", ["Active", "On Hold"]]}, pluck="batch") if is_offline(b)]
+	if not running_offline:
+		frappe.throw(_("The student is not in a running offline batch, so they are not put on the machines."))
+	frappe.flags.essl_now = True
+	name = _queue(student, "Add", _("Added by hand from the Student page by {0}.").format(frappe.session.user))
+	if name and frappe.db.get_value("eSSL Sync Log", name, "status") == "Pending":
+		run(name)
+	return frappe.db.get_value("eSSL Sync Log", name, ["name", "status", "employee_code", "response"], as_dict=True) if name else None
+
+
+@frappe.whitelist()
+def test_command(code, action):
+	"""TNC Settings > eSSL > Test block / unblock: try one code on the real machines (for a staff member at the
+	machine). Runs at once and returns the server's reply. Needs the switch on."""
+	frappe.only_for(("System Manager", "TNC Super Admin", "TNC Manager"))
+	code = (code or "").strip()
+	if action not in ("Block", "Unblock") or not code:
+		frappe.throw(_("Give a Biometric ID and choose Block or Unblock."))
+	s = _settings()
+	if not s.enabled:
+		frappe.throw(_("Switch on 'Send to eSSL' first."))
+	if s.only and code not in s.only:
+		frappe.throw(_("{0} is not in 'Test: only these Biometric IDs'. Add it there first.").format(code))
+	log = frappe.get_doc({"doctype": "eSSL Sync Log", "employee_code": code, "action": action, "status": "Pending",
+		"reason": _("Test from TNC Settings by {0}.").format(frappe.session.user)}).insert(ignore_permissions=True)
+	run(log.name)
+	l = frappe.db.get_value("eSSL Sync Log", log.name, ["name", "status", "response", "device"], as_dict=True)
+	return l
+
+
+def retry_failed():
+	"""Scheduler: try failed / stuck calls again, a few times, oldest first."""
+	if not _settings().enabled:
+		return
+	for name in frappe.get_all("eSSL Sync Log", filters={"status": ["in", ["Failed", "Pending"]], "attempts": ["<", MAX_ATTEMPTS]}, order_by="creation asc", pluck="name", limit=50):
+		run(name)
+
+
+# ---------------------------------------------------------------------------
+# hooks
+# ---------------------------------------------------------------------------
+
+def is_offline(batch):
+	return (frappe.db.get_value("Student Batch", batch, "mode") or "") == "Offline"
+
+
+def on_admission(doc, method=None):
+	"""Student Batch Enrollment submitted into an offline batch: add the student to the eSSL server."""
+	if doc.batch and is_offline(doc.batch):
+		_queue(doc.student, "Add", _("Admitted into {0} ({1}).").format(doc.batch, doc.name))
+
+
+def on_fee_hold(enrollment, held):
+	"""Called when a Fee Hold is set (held=True) or released (held=False)."""
+	e = frappe.db.get_value("Student Batch Enrollment", enrollment, ["student", "batch"], as_dict=True)
+	if not e or not is_offline(e.batch):
+		return
+	if held:
+		_queue(e.student, "Block", _("Fee Hold on {0} ({1}).").format(e.batch, enrollment))
+		return
+	still = frappe.db.exists("Student Batch Enrollment", {"student": e.student, "docstatus": 1, "fee_hold": 1, "name": ["!=", enrollment]})
+	if still:
+		return  # another admission of theirs is still on Fee Hold: stays blocked
+	_queue(e.student, "Unblock", _("Fee Hold released on {0} ({1}).").format(e.batch, enrollment))
+
+
+@frappe.whitelist()
+def resend(log):
+	"""eSSL Sync Log > Send again."""
+	frappe.only_for(("System Manager", "TNC Super Admin", "TNC Manager"))
+	frappe.db.set_value("eSSL Sync Log", log, {"status": "Pending", "attempts": 0})
+	run(log)
+	return frappe.db.get_value("eSSL Sync Log", log, "status")

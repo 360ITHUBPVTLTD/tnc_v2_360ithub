@@ -240,8 +240,16 @@ frappe.ui.form.on("Activities", {
         tnc_lock_qty(frm, row);
     },
     uom: function (frm, cdt, cdn) { tnc_lock_qty(frm, locals[cdt][cdn]); },
-    from_time: function (frm, cdt, cdn) { tnc_minutes_from_times(frm, cdt, cdn); },
-    to_time: function (frm, cdt, cdn) { tnc_minutes_from_times(frm, cdt, cdn); },
+    // Frappe stamps the clock (with seconds) into every empty Time box of a new row; the server
+    // reads a time with seconds as "not given", so a new row starts with both boxes empty
+    activity_type_add: function (frm, cdt, cdn) {
+        const row = locals[cdt][cdn];
+        row.from_time = null; row.to_time = null;
+        frm.refresh_field("activity_type");
+    },
+    // the time picker starts from the clock and keeps its seconds: a picked time is HH:MM:00
+    from_time: function (frm, cdt, cdn) { if (!tnc_drop_seconds(cdt, cdn, "from_time")) tnc_minutes_from_times(frm, cdt, cdn); },
+    to_time: function (frm, cdt, cdn) { if (!tnc_drop_seconds(cdt, cdn, "to_time")) tnc_minutes_from_times(frm, cdt, cdn); },
     subject: function (frm, cdt, cdn) {
         const row = locals[cdt][cdn];
         frappe.model.set_value(cdt, cdn, "chapter", "");
@@ -340,6 +348,17 @@ function handle_status_update(frm, status, reason = null) {
             }
         }
     });
+}
+
+// Sets the time back to HH:MM:00 when it carries seconds; returns true when it changed it (the
+// change fires the handler again, which then works out the minutes)
+function tnc_drop_seconds(cdt, cdn, field) {
+    const v = locals[cdt][cdn][field];
+    if (!v) return false;
+    const [h, m, sec] = String(v).split(":");
+    if (sec === undefined || /^0+(\.0+)?$/.test(sec)) return false;
+    frappe.model.set_value(cdt, cdn, field, `${String(Number(h)).padStart(2, "0")}:${String(Number(m)).padStart(2, "0")}:00`);
+    return true;
 }
 
 function tnc_minutes_from_times(frm, cdt, cdn) {

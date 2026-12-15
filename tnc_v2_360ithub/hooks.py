@@ -176,7 +176,7 @@ doc_events = {
 	"File": {"validate": "tnc_v2_360ithub.admissions.guest_files.validate"},
 	# Online batches: the Google Meet guest list follows the enrolments and the students' Meet emails.
 	"Student Batch Enrollment": {
-		"on_submit": "tnc_v2_360ithub.meet.on_enrolment_change",
+		"on_submit": ["tnc_v2_360ithub.meet.on_enrolment_change", "tnc_v2_360ithub.essl.on_admission"],
 		"on_update_after_submit": "tnc_v2_360ithub.meet.on_enrolment_change",
 		"on_cancel": "tnc_v2_360ithub.meet.on_enrolment_change",
 	},
@@ -256,6 +256,10 @@ scheduler_events = {
 		"0 4 * * *": [
 			"tnc_v2_360ithub.admissions.fee_overview.hold_check",
 		],
+		# second Fee Hold check of the day, 16:00 (TNC, 15 Dec): hold + eSSL block in the afternoon too
+		"0 16 * * *": [
+			"tnc_v2_360ithub.admissions.fee_overview.hold_check_afternoon",
+		],
 		# Fee follow-ups: upcoming (3 days before due) and overdue instalments, 07:00 daily.
 		"0 7 * * *": [
 			"tnc_v2_360ithub.admissions.followups.create_fee_followups",
@@ -268,6 +272,10 @@ scheduler_events = {
 		# Student attendance: close the day (absences, holds) late evening.
 		"30 23 * * *": [
 			"tnc_v2_360ithub.attendance.daily.nightly",
+		],
+		# eSSL machines: calls that failed (server down) are tried again
+		"*/30 * * * *": [
+			"tnc_v2_360ithub.essl.retry_failed",
 		],
 		# a batch whose start date has come: Upcoming -> Ongoing (Completed stays a manual step)
 		"5 0 * * *": [

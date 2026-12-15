@@ -139,3 +139,42 @@ def _shift_one(enrollment, batch, free_only=False):
 def _default_valid_till(e):
 	from tnc_v2_360ithub.tnc_v2.doctype.student_batch_enrollment.student_batch_enrollment import valid_till_for
 	return valid_till_for(e.enrollment_date or e.creation)
+
+
+def first_admission_date(e):
+	"""The date the student was first admitted: a shifted admission goes back along Shifted from ... to the first one."""
+	seen = set()
+	while e and e.name not in seen:
+		seen.add(e.name)
+		prev = e.previous_enrollment and frappe.db.get_value("Student Batch Enrollment", e.previous_enrollment,
+			["name", "enrollment_date", "creation", "previous_enrollment", "status"], as_dict=True)
+		if not (prev and prev.status == "Shifted" and (e.remarks or "").startswith("Shifted from")):
+			break
+		prev.remarks = frappe.db.get_value("Student Batch Enrollment", prev.name, "remarks")
+		e = prev
+	return e.enrollment_date or e.creation
+
+
+def recompute_valid_till():
+	"""Every submitted admission: Valid Till = first admission date + TNC Settings months. A free extra batch
+	takes the date of the person's paid running admission. Returns how many changed."""
+	from tnc_v2_360ithub.tnc_v2.doctype.student_batch_enrollment.student_batch_enrollment import valid_till_for
+	rows = frappe.get_all("Student Batch Enrollment", filters={"docstatus": 1},
+		fields=["name", "student", "enrollment_date", "creation", "previous_enrollment", "remarks", "status", "valid_till", "sales_order", "net_payable", "fees_outside_system"])
+	changed, free = 0, []
+	for r in rows:
+		if _is_free(r):
+			free.append(r)
+			continue
+		v = valid_till_for(first_admission_date(r))
+		if str(v) != str(r.valid_till):
+			frappe.db.set_value("Student Batch Enrollment", r.name, "valid_till", v, update_modified=False)
+			changed += 1
+	for r in free:
+		paid = frappe.db.sql("""select max(valid_till) from `tabStudent Batch Enrollment` where student = %s and docstatus = 1 and name != %s
+			and status in ('Active', 'On Hold') and ifnull(sales_order, '') != '' and valid_till is not null""", (r.student, r.name))[0][0]
+		v = paid or valid_till_for(first_admission_date(r))
+		if str(v) != str(r.valid_till):
+			frappe.db.set_value("Student Batch Enrollment", r.name, "valid_till", v, update_modified=False)
+			changed += 1
+	return changed
