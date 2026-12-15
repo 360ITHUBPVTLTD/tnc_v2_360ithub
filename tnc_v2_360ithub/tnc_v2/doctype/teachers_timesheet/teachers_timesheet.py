@@ -23,11 +23,60 @@ class TeachersTimesheet(Document):
         # Perform all calculations and checks
         self.validate_date()
         self.minutes_from_times()
+        self.check_lock()  # after the times are cleaned, so the class end is the real To Time
         self.calculate_totals()
         self.validate_single_activity()
         self.validate_unique_activities()
         self.validate_enabled_activities()
         self.resolve_chapters()
+
+    def on_trash(self):
+        self.check_lock()
+
+    def check_lock(self):
+        """TNC Settings > Teachers: a timesheet can be filed or changed only for N hours after the class
+        ended, i.e. the latest To Time on the timesheet (TNC, 3 and 7 Dec 2026). A timesheet with no class
+        times counts from the end of its date. The office lifts the lock for everyone for a while (Lock
+        paused until) or for one teacher (Teachers allowed late timesheets). Managers, Super Admins and the
+        timesheet approvers are never locked, so approvals go through."""
+        from datetime import timedelta
+        from frappe.utils import format_datetime, format_time, get_datetime, now_datetime
+        s = frappe.get_cached_doc("TNC Settings")
+        hours = cint(s.get("timesheet_lock_hours"))
+        if not hours or not self.date or frappe.flags.in_migrate or frappe.flags.in_patch:
+            return
+        now = now_datetime()
+        class_end = self.class_end()
+        deadline = (class_end or get_datetime(getdate(self.date)) + timedelta(days=1)) + timedelta(hours=hours)
+        if now <= deadline:
+            return
+        if s.get("timesheet_lock_paused_until") and get_datetime(s.timesheet_lock_paused_until) > now:
+            return
+        if {"System Manager", "TNC Super Admin", "TNC Manager"} & set(frappe.get_roles()):
+            return
+        if frappe.session.user in {r.user for r in (s.get("teacher_timesheet_approval") or [])}:
+            return
+        for x in s.get("timesheet_lock_exceptions") or []:
+            if x.teacher == self.teacher_id and x.until and get_datetime(x.until) > now:
+                return
+        # a deadline at midnight is shown as the last open minute (06-12-2026, 11:59 PM)
+        last = deadline - timedelta(minutes=1) if deadline.time() == deadline.min.time() else deadline
+        lines = [_("Class date: <b>{0}</b>").format(frappe.format_value(getdate(self.date), {"fieldtype": "Date"}))]
+        if class_end:
+            lines.append(_("Class ended: <b>{0}</b>").format(format_time(class_end.time(), "hh:mm a")))
+        lines.append(_("Last time to fill: <b>{0}</b>").format(format_datetime(last, "dd-MM-yyyy, hh:mm a")))
+        frappe.throw(_("A timesheet can be filled or changed only within {0} hours after the class ends.").format(hours) + "<br><br>" + "<br>".join(lines),
+            title=_("Timesheet locked"))
+
+    def class_end(self):
+        """When the last class on this timesheet ended: its date at the latest To Time, or None when no
+        row has class times. For a saved timesheet the stored times count, so moving a To Time later
+        cannot reopen a locked timesheet."""
+        from frappe.utils import get_datetime
+        before = None if self.is_new() else (self.get_doc_before_save() or frappe.get_doc(self.doctype, self.name))
+        rows = (before or self).get("activity_type") or []
+        ends = [_clean_time(r.to_time) for r in rows if _clean_time(r.from_time) and _clean_time(r.to_time)]
+        return get_datetime(f"{getdate(self.date)} {max(ends)}") if ends else None
 
     def validate_date(self):
         """The date is the day the classes were taught, never a day that has not come yet."""
@@ -141,8 +190,6 @@ class TeachersTimesheet(Document):
         return flt(rate)
 
 
-@frappe.whitelist()
-
 def _clean_time(value):
     """A class time as given (HH:MM:00) or None; the clock stamp Frappe puts on an empty Time field
     (seconds / microseconds present) is not a time anyone chose."""
@@ -156,6 +203,8 @@ def _clean_time(value):
         return None
     return f"{int(parts[0]):02d}:{parts[1]}:00"
 
+
+@frappe.whitelist()
 def get_rate_for_activity(teacher_id, activity_name):
     """
     Return the 'rate' for a specific activity in a given Teacher doc.

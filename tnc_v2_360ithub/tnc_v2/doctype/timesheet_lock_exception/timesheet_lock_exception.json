@@ -1,0 +1,25 @@
+{
+ "actions": [],
+ "creation": "2026-12-04 10:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": ["teacher", "teacher_name", "until", "note"],
+ "fields": [
+  {"fieldname": "teacher", "fieldtype": "Link", "in_list_view": 1, "label": "Teacher", "options": "Teacher", "reqd": 1, "columns": 3},
+  {"fieldname": "teacher_name", "fieldtype": "Data", "in_list_view": 1, "label": "Name", "fetch_from": "teacher.full_name", "read_only": 1, "columns": 3},
+  {"fieldname": "until", "fieldtype": "Datetime", "in_list_view": 1, "label": "Allowed until", "reqd": 1, "columns": 2, "description": "Up to this moment the teacher may file or change timesheets of any date."},
+  {"fieldname": "note", "fieldtype": "Data", "in_list_view": 1, "label": "Why", "columns": 2}
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-04 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "TNC v2",
+ "name": "Timesheet Lock Exception",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

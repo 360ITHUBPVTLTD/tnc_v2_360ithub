@@ -321,6 +321,8 @@ def _hold(r, today, notify=True):
 		"content": _("Put on Fee Hold automatically: {0}").format(reason)}).insert(ignore_permissions=True)
 	if notify and _s().msg.get("hold"):
 		_send(r, _fill(_s().msg["hold"], r))
+	from tnc_v2_360ithub.essl import on_fee_hold
+	on_fee_hold(e.name, True)
 	return True
 
 
@@ -332,6 +334,8 @@ def _release(r, why, by=None):
 	e.db_set({"fee_hold": 0, "fee_hold_on": None, "fee_hold_reason": None, "fee_hold_msg_pending": 0}, update_modified=False)
 	frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Student Batch Enrollment", "reference_name": e.name,
 		"content": _("Fee Hold released{0}: {1}").format(f" by {by}" if by else _(" automatically"), why)}).insert(ignore_permissions=True)
+	from tnc_v2_360ithub.essl import on_fee_hold
+	on_fee_hold(e.name, False)
 	return True
 
 
@@ -373,6 +377,18 @@ def hold_check(today=None):
 		what, _n = refresh_hold(enrollment=r.name, today=today, notify=False)
 		if what:
 			out[what] += 1
+	if not frappe.flags.in_test:
+		frappe.db.commit()
+	return out
+
+
+def hold_check_afternoon(today=None):
+	"""16:00, the second Fee Hold check of the day (TNC, 15 Dec 2026): a fee that fell overdue during the
+	day holds the student (and blocks them on the eSSL machines) the same afternoon, and a student who
+	paid is released at once anyway. At this hour the Fee Hold WhatsApp goes out straight away."""
+	today = getdate(today or nowdate())
+	out = hold_check(today)
+	out.hold_messages = _send_pending_hold_messages(today)
 	if not frappe.flags.in_test:
 		frappe.db.commit()
 	return out
@@ -499,6 +515,8 @@ def hold_now(enrollment, remarks=None):
 		"content": _("Put on Fee Hold by {0}: {1}").format(frappe.session.user, reason)}).insert(ignore_permissions=True)
 	if _s().msg.get("hold"):
 		_send(r, _fill(_s().msg["hold"], r))
+	from tnc_v2_360ithub.essl import on_fee_hold
+	on_fee_hold(e.name, True)
 	return "held"
 
 

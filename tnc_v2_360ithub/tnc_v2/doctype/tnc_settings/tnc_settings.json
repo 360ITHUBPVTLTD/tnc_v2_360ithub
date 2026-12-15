@@ -18,6 +18,11 @@
   "tab_teachers",
   "teachers_section",
   "teacher_timesheet_approval",
+  "timesheet_lock_section",
+  "timesheet_lock_hours",
+  "timesheet_lock_paused_until",
+  "cb_lock",
+  "timesheet_lock_exceptions",
   "penalties_section",
   "penalty_imposers",
   "penalty_approvers",
@@ -80,6 +85,14 @@
   "fee_msg_overdue",
   "fee_msg_hold",
   "fee_msg_desk",
+  "essl_section",
+  "essl_enabled",
+  "essl_url",
+  "essl_username",
+  "essl_password",
+  "cb_essl",
+  "essl_location",
+  "essl_only_codes",
   "tab_accounts",
   "accounts_section",
   "invoice_approvers"
@@ -168,6 +181,35 @@
    "fieldtype": "Table MultiSelect",
    "label": "Timesheet approvers",
    "options": "Timesheet Approver"
+  },
+  {
+   "fieldname": "timesheet_lock_section",
+   "fieldtype": "Section Break",
+   "label": "Timesheet lock"
+  },
+  {
+   "fieldname": "timesheet_lock_hours",
+   "fieldtype": "Int",
+   "label": "Lock timesheets after (hours)",
+   "default": "48",
+   "description": "Counted from the end of the class (the latest To Time on the timesheet): 48 = a class that ended at 08:49 AM on 05-12 can be filed or changed until 08:49 AM on 07-12. A timesheet without class times counts from the end of its date. 0 = never lock. TNC Manager, TNC Super Admin and the timesheet approvers are never locked."
+  },
+  {
+   "fieldname": "timesheet_lock_paused_until",
+   "fieldtype": "Datetime",
+   "label": "Lock paused until",
+   "description": "Set a time a few minutes or hours ahead to let every teacher file old timesheets until then. Clear it, or let it pass, and the lock is back."
+  },
+  {
+   "fieldname": "cb_lock",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "timesheet_lock_exceptions",
+   "fieldtype": "Table",
+   "label": "Teachers allowed late timesheets",
+   "options": "Timesheet Lock Exception",
+   "description": "A teacher listed here may file or change timesheets of any date until the moment given. Rows that have passed do nothing; delete them when convenient."
   },
   {
    "fieldname": "penalties_section",
@@ -550,6 +592,57 @@
    "fieldtype": "Small Text",
    "label": "Front desk alert on punch",
    "default": "FEE HOLD: {student} ({batch}) just punched in. Rs {total_pending} pending, due {due_date}, {days} days overdue. Please stop the student at the desk."
+  },
+  {
+   "fieldname": "essl_section",
+   "fieldtype": "Section Break",
+   "label": "eSSL biometric machines",
+   "collapsible": 0,
+   "description": "Students of offline batches are added to the eSSL server when admitted, blocked on every machine when put on Fee Hold, and unblocked as soon as the fee is received. Every call is in eSSL Sync Log; a failed one is retried automatically."
+  },
+  {
+   "fieldname": "essl_enabled",
+   "fieldtype": "Check",
+   "label": "Send to eSSL",
+   "default": "0",
+   "description": "Off: nothing is sent to the machines."
+  },
+  {
+   "fieldname": "essl_url",
+   "fieldtype": "Data",
+   "label": "eSSL web service URL",
+   "description": "e.g. http://<server>:<port>/iclock/Webservice.asmx",
+   "depends_on": "essl_enabled"
+  },
+  {
+   "fieldname": "essl_username",
+   "fieldtype": "Data",
+   "label": "eSSL username",
+   "depends_on": "essl_enabled"
+  },
+  {
+   "fieldname": "essl_password",
+   "fieldtype": "Password",
+   "label": "eSSL password",
+   "depends_on": "essl_enabled"
+  },
+  {
+   "fieldname": "cb_essl",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "essl_location",
+   "fieldtype": "Data",
+   "label": "eSSL location",
+   "default": "MAIN",
+   "description": "The location the machines belong to on the eSSL server. Blocking is done on every machine of this location."
+  },
+  {
+   "fieldname": "essl_only_codes",
+   "fieldtype": "Small Text",
+   "label": "Test: only these students / Biometric IDs",
+   "depends_on": "essl_enabled",
+   "description": "While testing, write the Student IDs (e.g. TNC-ADM-01800) or Biometric IDs (comma separated) that may be sent; everyone else is skipped. A test student listed here also gets the automatic Biometric ID. Leave empty to send for every offline student."
   },
   {
    "fieldname": "tab_accounts",
