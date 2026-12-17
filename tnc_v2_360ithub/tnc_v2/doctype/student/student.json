@@ -13,6 +13,8 @@
   "overview",
   "tab_payments",
   "payments_html",
+  "tab_attendance",
+  "attendance_html",
   "tab_followups",
   "followups_html",
   "tab_personal",
@@ -96,6 +98,16 @@
    "fieldname": "payments_html",
    "fieldtype": "HTML",
    "label": "Payments"
+  },
+  {
+   "fieldname": "tab_attendance",
+   "fieldtype": "Tab Break",
+   "label": "Attendance"
+  },
+  {
+   "fieldname": "attendance_html",
+   "fieldtype": "HTML",
+   "label": "Attendance"
   },
   {
    "fieldname": "tab_followups",

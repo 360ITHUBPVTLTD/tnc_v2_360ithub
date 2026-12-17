@@ -13,6 +13,7 @@ frappe.ui.form.on("Student", {
 		frm.trigger("render_overview");
 		frm.trigger("render_payments");
 		frm.trigger("render_followups");
+		frm.events.render_attendance(frm);
 		if (!frm.is_new()) {
 			// Fee Hold is its own flag on the enrolment (separate from Attendance Hold): it lifts by itself when the overdue fee is received
 			frappe.call({ method: "tnc_v2_360ithub.admissions.fee_overview.fee_holds", args: { student: frm.doc.name } }).then((r) => {
@@ -82,6 +83,31 @@ frappe.ui.form.on("Student", {
 				frm.add_custom_button(__("Sales Orders"), () => frappe.set_route("List", "Sales Order", { student: frm.doc.name }), __("View"));
 			}
 		}
+	},
+	render_attendance(frm, period) {
+		const $w = frm.get_field("attendance_html").$wrapper;
+		if (frm.is_new()) { $w.empty(); return; }
+		period = period || frm.__att_period || "month"; frm.__att_period = period;
+		frappe.call({ method: "tnc_v2_360ithub.attendance.overview.student_tab", args: { student: frm.doc.name, period } }).then((r) => {
+			const d = r.message || {}, esc = frappe.utils.escape_html, dt = (v) => frappe.datetime.str_to_user(v);
+			const COL = { Present: "green", Late: "orange", Partial: "yellow", Absent: "red", Leave: "blue" };
+			const btn = (k, l) => `<button class="btn btn-xs ${k === period ? "btn-primary" : "btn-default"}" data-period="${k}">${l}</button>`;
+			const sum = (d.summary || []).map((b) => `<div style="padding:6px 0;border-bottom:1px solid var(--border-color)">
+				<b>${esc(b.batch)}</b>${b.fee_hold ? ` <span class="indicator-pill red">${__("Fee Hold")}</span>` : ""} :
+				${b.days ? `${b.days} ${__("class days")} · <span style="color:var(--green-600)">${b.present} ${__("present")}</span> · <span style="color:var(--red-600)">${b.absent} ${__("absent")}</span> · <b>${b.pct}%</b>` : `<span class="text-muted">${__("no classes in this period")}</span>`}
+				<a class="small" style="float:right" data-open="${esc(b.batch)}">${__("Open in Attendance Overview")} →</a></div>`).join("");
+			const rows = (d.rows || []).map((x) => `<tr><td>${dt(x.date)}</td><td>${esc(x.batch)}</td><td><span class="indicator-pill ${COL[x.status] || "gray"}">${esc(x.status)}</span></td><td>${esc(x.in || "–")}</td><td>${esc(x.out || "–")}</td></tr>`).join("");
+			$w.html(`<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+				<div class="text-muted small">${dt(d.from_date)} → ${dt(d.to_date)}</div>
+				<div style="display:flex;gap:6px">${btn("month", __("This month"))}${btn("last", __("Last month"))}${btn("all", __("All time"))}</div></div>
+				${sum || `<div class="text-muted">${__("The student is not enrolled in any batch yet.")}</div>`}
+				${rows ? `<div style="max-height:420px;overflow:auto;margin-top:12px;border:1px solid var(--border-color);border-radius:8px">
+					<table class="table table-sm" style="margin:0"><thead style="position:sticky;top:0;background:var(--card-bg)"><tr><th>${__("Date")}</th><th>${__("Batch")}</th><th>${__("Status")}</th><th>${__("In")}</th><th>${__("Out")}</th></tr></thead>
+					<tbody>${rows}</tbody></table></div>`
+				: (sum ? `<div class="text-muted" style="margin-top:12px">${__("No attendance in this period.")}</div>` : "")}`);
+			$w.find("[data-period]").on("click", (e) => frm.events.render_attendance(frm, $(e.currentTarget).attr("data-period")));
+			$w.find("[data-open]").on("click", (e) => { frappe.route_options = { student: frm.doc.name, batch: $(e.currentTarget).attr("data-open"), period: "All Time" }; frappe.set_route("attendance-overview"); });
+		});
 	},
 	render_followups(frm) {
 		const $w = frm.get_field("followups_html").$wrapper;

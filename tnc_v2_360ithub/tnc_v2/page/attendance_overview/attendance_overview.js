@@ -15,11 +15,11 @@ frappe.pages["attendance-overview"].on_page_load = function (wrapper) {
 	};
 	const state = { batch: null, student: null, period: "Today", from: today(), to: today() };
 
-	const fBatch = page.add_field({ fieldname: "batch", label: __("Batch"), fieldtype: "Link", options: "Student Batch", change() { state.batch = fBatch.get_value(); state.student = null; fStudent.set_value(""); load(); } });
-	const fStudent = page.add_field({ fieldname: "student", label: __("Student"), fieldtype: "Link", options: "Student", change() { state.student = fStudent.get_value(); load(); } });
+	const fBatch = page.add_field({ fieldname: "batch", label: __("Batch"), fieldtype: "Link", options: "Student Batch", change() { if (state.applying) return; state.batch = fBatch.get_value(); state.student = null; fStudent.set_value(""); load(); } });
+	const fStudent = page.add_field({ fieldname: "student", label: __("Student"), fieldtype: "Link", options: "Student", change() { if (state.applying) return; state.student = fStudent.get_value(); load(); } });
 	const fPeriod = page.add_field({ fieldname: "period", label: __("Period"), fieldtype: "Select", options: Object.keys(PERIODS), default: state.period, change() {
 		const p = fPeriod.get_value() || "Today";
-		if (p === state.period) return;
+		if (state.applying || p === state.period) return;
 		const custom = p === "Custom Date";
 		if (!custom || !state.from) [state.from, state.to] = PERIODS[p]();  // Custom Date after All Time starts from today
 		state.period = p;
@@ -35,11 +35,21 @@ frappe.pages["attendance-overview"].on_page_load = function (wrapper) {
 	fCustom.$wrapper.hide();
 	page.add_inner_button(`${frappe.utils.icon("refresh", "sm")} ${__("Refresh")}`, () => load());
 	page.set_secondary_action(__("Reports"), () => frappe.set_route("query-report", "Student Attendance Summary"));
-	if (frappe.route_options) {
-		if (frappe.route_options.student) { state.student = frappe.route_options.student; fStudent.set_value(state.student); }
-		if (frappe.route_options.batch) { state.batch = frappe.route_options.batch; fBatch.set_value(state.batch); }
+	// opened from a Student / Student Batch: take its student, batch and period (the field change events are
+	// held off while the values are put in, so setting the batch does not clear the student)
+	const apply_route = () => {
+		const o = frappe.route_options;
+		if (!o || !(o.student || o.batch)) return false;
 		frappe.route_options = null;
-	}
+		state.applying = true;
+		state.batch = o.batch || null; state.student = o.student || null;
+		if (o.period && PERIODS[o.period]) { state.period = o.period; [state.from, state.to] = PERIODS[o.period](); }
+		Promise.all([fBatch.set_value(state.batch || ""), fStudent.set_value(state.student || ""), fPeriod.set_value(state.period)])
+			.finally(() => { setTimeout(() => { state.applying = false; }, 300); });
+		return true;
+	};
+	apply_route();
+	wrapper.__apply_route = () => { if (apply_route()) load(); };
 
 	$(`<style>
 		.att-ov { padding: 4px 0 48px; font-size: 14px; --ok: #16a34a; --ok-bg: #dcfce7; --warn: #d97706; --warn-bg: #fef3c7; --bad: #dc2626; --bad-bg: #fee2e2; --info: #2563eb; --info-bg: #dbeafe; --ink: #0f172a; --muted: #64748b; --line: #e2e8f0; --brand: #0f4c5c; }
@@ -303,4 +313,9 @@ frappe.pages["attendance-overview"].on_page_load = function (wrapper) {
 			</div>`;
 	}
 	load();
+};
+
+// the page stays loaded between visits: a later "Open in Attendance Overview" from a student must still apply
+frappe.pages["attendance-overview"].on_page_show = function (wrapper) {
+	if (wrapper.__apply_route) wrapper.__apply_route();
 };
