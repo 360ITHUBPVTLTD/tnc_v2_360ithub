@@ -165,3 +165,42 @@ def today_punches(batch, from_date=None, to_date=None):
 		r.in_time, r.out_time = (str(r.in_time)[11:19] if r.in_time else None), (str(r.out_time)[11:19] if r.out_time else None)
 	return dict(empty, **{"in": sum(1 for r in rows if r.in_time), "out": sum(1 for r in rows if r.out_time),
 		"inside": sum(1 for r in rows if r.in_time and not r.out_time), "rows": rows})
+
+
+def _hm(t):
+	"""A Time / timedelta as HH:MM ('' when empty)."""
+	if not t:
+		return ""
+	h, m = (str(t).split(":") + ["0"])[:2]
+	return f"{int(h):02d}:{int(m):02d}"
+
+
+@frappe.whitelist()
+def student_tab(student, period="month"):
+	"""Student > Attendance tab (TNC, 11 Dec 2026): one line of totals per batch and one list of every
+	attendance day, all batches together, newest first; this month / last month / all time."""
+	frappe.has_permission("Student", "read", student, throw=True)
+	from frappe.utils import add_days
+	today = getdate(nowdate())
+	if period == "all":
+		first = frappe.get_all("Student Attendance", filters={"student": student}, fields=["min(date) as d"])[0].d
+		from_date = getdate(first or today)
+	if period == "last":
+		from_date = get_first_day(add_days(get_first_day(today), -1))
+		to_date = get_last_day(from_date)
+	elif period != "all":
+		from_date = get_first_day(today)
+	to_date = to_date if period == "last" else today
+	days = frappe.get_all("Student Attendance", filters={"student": student, "date": ["between", [from_date, to_date]]},
+		fields=["date", "batch", "status", "in_time", "out_time"], order_by="date desc, batch asc")
+	enrols = frappe.get_all("Student Batch Enrollment", filters={"student": student, "docstatus": 1},
+		fields=["batch", "status", "fee_hold"], order_by="enrollment_date desc, creation desc")
+	summary = []
+	for e in enrols:
+		d = [x for x in days if x.batch == e.batch]
+		present = sum(1 for x in d if x.status in ("Present", "Late"))
+		absent = sum(1 for x in d if x.status in ("Absent", "Partial"))
+		summary.append({"batch": e.batch, "status": e.status, "fee_hold": cint(e.fee_hold), "days": len(d), "present": present,
+			"absent": absent, "pct": _pct(present, absent)})
+	rows = [{"date": str(x.date), "batch": x.batch, "status": x.status, "in": _hm(x.in_time), "out": _hm(x.out_time)} for x in days]
+	return {"from_date": str(from_date), "to_date": str(to_date), "summary": summary, "rows": rows}

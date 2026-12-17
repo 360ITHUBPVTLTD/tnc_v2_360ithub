@@ -117,7 +117,7 @@ def run(log):
 			if not machines:
 				raise frappe.ValidationError(_("No machines found for location {0} on the eSSL server.").format(_settings().location))
 			for d in machines:
-				reply = _call("DeviceCommand_BlockUnBlockUser", DeviceSerialNumber=d.serial, EmployeeCode=l.employee_code, BlockUser="true" if block else "false")
+				reply = _call("DeviceCommand_BlockUnBlockUser", DeviceSerialNumber=d.serial, EmployeeCode=l.employee_code, BlockUser="1" if block else "0")
 				# the server answers a device command with an empty result once it has queued it for the machine
 				replies.append(f"{d.name} ({d.serial}): {reply or 'command queued'}")
 				good = good and (reply == "" or _ok(reply))
