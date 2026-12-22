@@ -88,6 +88,7 @@ class StudentEnquiry(Document):
 			self.counsellor = None  # a website enquiry gets the counsellor who sent the link (invites.guard), else waits for a manager
 		if not self.counsellor and frappe.session.user != "Guest" and self.is_new():
 			self.counsellor = frappe.session.user
+		guard_counsellor(self)
 		if not (self.referrer_name or "").strip() and (self.referrer_teacher_name or "").strip():
 			self.referrer_name = self.referrer_teacher_name.strip()  # web form: teacher name typed by the student
 		if not (self.student_name or "").strip():
@@ -155,6 +156,32 @@ def guard_second_student(enq):
 		st = existing[0]
 		frappe.throw(_("A student with mobile {0} already exists: {1} ({2}). Use \"Yes, link this student\". One mobile number can have only one student.").format(
 			enq.mobile, st.student_name, frappe.utils.get_link_to_form("Student", st.name)), frappe.DuplicateEntryError, title=_("Student already exists"))
+
+
+COUNSELLOR_ADMIN_ROLES = {"System Manager", "TNC Super Admin", "TNC Manager"}
+
+
+def can_change_counsellor(user=None):
+	"""Who may set or change the counsellor on an enquiry / student: the admin roles (TNC, 22 Dec 2026)."""
+	user = user or frappe.session.user
+	return user == "Administrator" or bool(COUNSELLOR_ADMIN_ROLES & set(frappe.get_roles(user)))
+
+
+def guard_counsellor(doc):
+	"""The counsellor is whoever created the record; only an admin can put another name or change it later.
+	Checked on the server, so the form, list edit, import and API are all covered. A website enquiry
+	(Guest) keeps the counsellor of the link it came from."""
+	user = frappe.session.user
+	if user == "Guest" or can_change_counsellor(user):
+		return
+	if doc.is_new():
+		if doc.doctype == "Student Enquiry" and doc.counsellor and doc.counsellor != user:
+			doc.counsellor = user  # a counsellor's new enquiry is always their own
+		return
+	before = doc.get_doc_before_save()
+	if before and (before.counsellor or "") != (doc.counsellor or ""):
+		frappe.throw(_("Only an admin (TNC Manager / Super Admin) can change the counsellor. It stays {0}.").format(before.counsellor or _("empty")),
+			frappe.PermissionError, title=_("Counsellor locked"))
 
 
 @frappe.whitelist()
