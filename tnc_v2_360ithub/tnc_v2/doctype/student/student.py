@@ -47,6 +47,8 @@ class Student(Document):
 				self.mobile, o.student_name, frappe.utils.get_link_to_form("Student", o.name), o.status), frappe.DuplicateEntryError, title=_("Student already exists"))
 
 	def validate(self):
+		from tnc_v2_360ithub.tnc_v2.doctype.student_enquiry.student_enquiry import guard_counsellor
+		guard_counsellor(self)  # only an admin can change the counsellor (TNC, 22 Dec 2026)
 		self.guard_hold_mirror()
 		if self.mobile:
 			self.mobile = self.mobile.strip()
@@ -134,3 +136,10 @@ def set_student_batches(student):
 	value = ", ".join(dict.fromkeys(names))[:140] or None
 	if frappe.db.get_value("Student", student, "batches") != value:
 		frappe.db.set_value("Student", student, "batches", value, update_modified=False)
+
+
+@frappe.whitelist()
+def can_change_counsellor():
+	"""For the forms: lock the Counsellor field for everyone but the admins."""
+	from tnc_v2_360ithub.tnc_v2.doctype.student_enquiry.student_enquiry import can_change_counsellor as ok
+	return ok()

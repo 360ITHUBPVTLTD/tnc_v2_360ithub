@@ -16,6 +16,13 @@ function real_name(frm) {
 }
 
 frappe.ui.form.on("Student Enquiry", {
+	onload(frm) {
+		// only an admin can set or change the counsellor; for everyone else it is whoever created the record
+		frappe.xcall("tnc_v2_360ithub.tnc_v2.doctype.student.student.can_change_counsellor").then((ok) => {
+			frm.__counsellor_admin = !!ok;
+			frm.set_df_property("counsellor", "read_only", ok ? 0 : 1);
+		});
+	},
 	setup(frm) {
 		// only batches a student can still join; completed batches are never offered
 		frm.set_query("batch_interested", () => ({ filters: Object.assign({ status: ["in", ["Upcoming", "Ongoing"]] }, frm.doc.course_interested ? { course: frm.doc.course_interested } : {}) }));

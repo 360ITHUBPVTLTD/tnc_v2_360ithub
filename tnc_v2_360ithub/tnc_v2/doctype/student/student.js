@@ -1,4 +1,11 @@
 frappe.ui.form.on("Student", {
+	onload(frm) {
+		// only an admin can set or change the counsellor; for everyone else it is whoever created the record
+		frappe.xcall("tnc_v2_360ithub.tnc_v2.doctype.student.student.can_change_counsellor").then((ok) => {
+			frm.__counsellor_admin = !!ok;
+			frm.set_df_property("counsellor", "read_only", ok ? 0 : 1);
+		});
+	},
 	refresh(frm) {
 		if (!frm.is_new() && !frm.doc.terms_accepted && frm.doc.status === "Active") {
 			frm.dashboard.clear_headline();
