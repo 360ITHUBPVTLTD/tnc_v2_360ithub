@@ -86,11 +86,15 @@ def _queue(student, action, reason):
 		# a new offline student: give the Biometric ID now, so the counsellor sees it at once on the admission
 		# screen and on the student (the face / finger is enrolled at the machine under it). If the eSSL server
 		# cannot be reached, the background job gives it when it runs.
+		# a failure here must never spoil the admission: it is contained in a savepoint, and the background job
+		# gives the number later
+		frappe.db.savepoint("tnc_bio_id")
 		try:
 			code = assign_biometric_id(student)
 			log.employee_code = code
 		except Exception:
-			pass
+			frappe.db.rollback(save_point="tnc_bio_id")
+			frappe.log_error(title=f"Biometric ID not given at admission for {student} (will retry)", message=frappe.get_traceback())
 	elif not code:
 		log.status = "Skipped"; log.response = _("The student has no Biometric ID. Fill it on the student, then add them again.")
 	log.insert(ignore_permissions=True)
@@ -171,7 +175,7 @@ def _numbers(values):
 	return {int(str(c).strip()) for c in values if str(c or "").strip().isdigit()}
 
 
-def next_biometric_id():
+def next_biometric_id(last=None):
 	"""The next free Biometric ID: one above the highest number in use anywhere - on the eSSL server (every
 	user on the machines, students and staff), on students and on employees in the system, and the last number
 	the system gave (so a number is never handed out twice, even if a student is later deleted). Codes like
@@ -182,9 +186,10 @@ def next_biometric_id():
 		raise frappe.ValidationError(_("The eSSL server returned no users; the Biometric ID is not given now and will be tried again."))
 	system = _numbers(frappe.get_all("Student", filters={"biometric_id": ["is", "set"]}, pluck="biometric_id"))
 	staff = _numbers(frappe.get_all("Employee", filters={"attendance_device_id": ["is", "set"]}, pluck="attendance_device_id")) if frappe.db.has_column("Employee", "attendance_device_id") else set()
-	row = frappe.db.sql("select defvalue from `tabDefaultValue` where parent = '__default' and defkey = 'tnc_last_biometric_id'")
-	last = cint(row[0][0]) if row else 0
-	return str(max(server | system | staff | {last, 0}) + 1)
+	if last is None:
+		row = frappe.db.sql("select defvalue from `tabDefaultValue` where parent = '__default' and defkey = 'tnc_last_biometric_id'")
+		last = cint(row[0][0]) if row else 0
+	return str(max(server | system | staff | {cint(last), 0}) + 1)
 
 
 def assign_biometric_id(student):
@@ -196,16 +201,19 @@ def assign_biometric_id(student):
 	if current:
 		return current
 	key = "tnc_last_biometric_id"
+	# the machine is read first, outside the lock (a slow eSSL server must not hold up other admissions)
+	base = int(next_biometric_id(last=0))
 	lock = lambda: frappe.db.sql("select defvalue from `tabDefaultValue` where parent = '__default' and defkey = %s for update", key)
-	if not lock():
+	got = lock()
+	if not got:
 		frappe.db.sql("""insert into `tabDefaultValue` (name, parent, parenttype, parentfield, defkey, defvalue, creation, modified, owner, modified_by)
 			values (%s, '__default', '__default', 'system_defaults', %s, '0', now(), now(), 'Administrator', 'Administrator')""", (frappe.generate_hash(length=10), key))
-		lock()
-	current = (frappe.db.get_value("Student", student, "biometric_id") or "").strip()
-	if current:
-		return current
-	code = next_biometric_id()
-	while frappe.db.exists("Student", {"biometric_id": code}):
+		got = lock()
+	# under the lock only locking reads, so a number another admission saved a moment ago is always seen
+	last = cint(got[0][0]) if got else 0
+	top = frappe.db.sql("select max(cast(biometric_id as unsigned)) from `tabStudent` where biometric_id regexp '^[0-9]+$' for update")[0][0]
+	code = str(max(base, cint(last) + 1, cint(top) + 1))
+	while frappe.db.sql("select name from `tabStudent` where biometric_id = %s for update", code):
 		code = str(int(code) + 1)
 	frappe.db.set_value("Student", student, "biometric_id", code, update_modified=False)
 	frappe.db.sql("update `tabDefaultValue` set defvalue = %s where parent = '__default' and defkey = %s", (code, key))
@@ -302,7 +310,8 @@ def on_fee_hold(enrollment, held):
 	if held:
 		_queue(e.student, "Block", _("Fee Hold on {0} ({1}).").format(e.batch, enrollment))
 		return
-	still = frappe.db.exists("Student Batch Enrollment", {"student": e.student, "docstatus": 1, "fee_hold": 1, "name": ["!=", enrollment]})
+	still = [x for x in frappe.get_all("Student Batch Enrollment", filters={"student": e.student, "docstatus": 1, "fee_hold": 1,
+		"status": ["in", ["Active", "On Hold"]], "name": ["!=", enrollment]}, pluck="batch") if is_offline(x)]
 	if still:
 		return  # another admission of theirs is still on Fee Hold: stays blocked
 	_queue(e.student, "Unblock", _("Fee Hold released on {0} ({1}).").format(e.batch, enrollment))
