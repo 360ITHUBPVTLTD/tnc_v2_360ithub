@@ -145,8 +145,26 @@ def student_status(student):
 	offline = any(is_offline(b) for b in frappe.get_all("Student Batch Enrollment",
 		filters={"student": student, "docstatus": 1, "status": ["in", ["Active", "On Hold"]]}, pluck="batch"))
 	last = frappe.get_all("eSSL Sync Log", filters={"student": student, "action": "Add"}, fields=["status", "response", "creation"], order_by="creation desc", limit=1)
+	# the proof that the number really works at the machine: a punch from it (the face / finger is enrolled)
+	punch = frappe.db.sql("""select max(punch_time) from `tabStudent Punch Log` where student = %s
+		and ifnull(device_id, '') not like 'MEET:%%' and ifnull(device_id, '') != 'MANUAL'""", student)[0][0] if code else None
+	# ask the machine itself: is this number there, and under which name? (cached 10 minutes)
+	on_machine, machine_name = None, None
+	if code and _settings().enabled and _settings().url:
+		key = f"tnc_essl_user_{code}"
+		cached = frappe.cache().get_value(key)
+		if cached is None:
+			try:
+				reply = _call("GetEmployeeDetails", EmployeeCode=code)
+				m = re.search(r"EmployeeName=([^,]*)", reply or "")
+				cached = {"on": bool(m), "name": (m.group(1).strip() if m else "")}
+			except Exception:
+				cached = {"on": None, "name": ""}  # server not reachable: unknown, not "missing"
+			frappe.cache().set_value(key, cached, expires_in_sec=600)
+		on_machine, machine_name = cached.get("on"), cached.get("name")
 	return {"biometric_id": code, "offline": offline, "enabled": _settings().enabled,
-		"added": bool(last and last[0].status == "Success"), "last": last[0] if last else None}
+		"added": bool(last and last[0].status == "Success"), "last": last[0] if last else None,
+		"last_punch": str(punch) if punch else None, "on_machine": on_machine, "machine_name": machine_name}
 
 
 def _numbers(values):

@@ -21,11 +21,14 @@ def _recent_punch(student, when, device):
 	minutes before this one (a face machine fires several times while the face stays in front of it)."""
 	from datetime import timedelta
 	from frappe.utils import cint
-	minutes = cint(frappe.db.get_single_value("TNC Settings", "attendance_repeat_minutes"))
+	raw = frappe.db.sql("select value from tabSingles where doctype = 'TNC Settings' and field = 'attendance_repeat_minutes'")
+	# never set (a site that got the field in a migrate) = the default 2; an explicit 0 = keep every punch
+	minutes = 2 if not raw or raw[0][0] in (None, "") else cint(raw[0][0])
 	if minutes <= 0 or device == "MANUAL" or str(device).upper().startswith("MEET:"):
 		return None
 	t = get_datetime(when)
-	return frappe.db.get_value("Student Punch Log", {"student": student, "punch_time": ["between", [t - timedelta(minutes=minutes), t]],
+	# either side: punches can arrive out of order (14:07:08 saved before 14:07:07)
+	return frappe.db.get_value("Student Punch Log", {"student": student, "punch_time": ["between", [t - timedelta(minutes=minutes), t + timedelta(minutes=minutes)]],
 		"device_id": ["not like", "MEET:%"]}, "name")
 
 
@@ -64,6 +67,23 @@ def record_punch(punch, integration_request=None):
 	if not student:
 		return None
 	device = str(punch.get("SerialNumber") or punch.get("device_id") or "").strip()
+	# one punch at a time per student: the machine delivers the same punch several times at once (live push,
+	# retries, missed-log sync) and background workers save them in parallel. Locking the student row makes the
+	# second worker wait until the first has saved, so the repeat checks below see it.
+	# a named database lock per student (held to the end of this save) - a plain row lock is not enough because
+	# each worker reads the punch log in its own snapshot
+	got = frappe.db.sql("select get_lock(%s, 30)", f"tnc_punch_{student}")[0][0]
+	if not got:
+		raise frappe.ValidationError(f"Could not lock punches of {student}; the punch will be saved on the next sync.")
+	try:
+		return _record_locked(punch, code, when, student, device, integration_request)
+	finally:
+		frappe.db.sql("select release_lock(%s)", f"tnc_punch_{student}")
+
+
+def _record_locked(punch, code, when, student, device, integration_request):
+	# start from fresh data: what another worker saved a moment ago must be visible here
+	frappe.db.commit()
 	# same code at the same second is the same punch, whichever path delivered it: the live push
 	# reports the device serial, the nightly eSSL sync reports the device name
 	if frappe.db.exists("Student Punch Log", {"biometric_id": code, "punch_time": get_datetime(when)}):
@@ -82,6 +102,7 @@ def record_punch(punch, integration_request=None):
 		"integration_request": integration_request,
 	})
 	doc.insert(ignore_permissions=True)  # its after_insert labels the day by time and refreshes attendance
+	frappe.db.commit()  # saved for everyone before the student's lock is let go
 	return doc.name
 
 
