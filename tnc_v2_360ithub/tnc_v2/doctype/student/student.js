@@ -73,7 +73,9 @@ frappe.ui.form.on("Student", {
 					frappe.call({ method: "tnc_v2_360ithub.admissions.shift.options", args: { student: frm.doc.name } }).then((rs) => tnc_batch_choice(frm, o, rs.message || {}));
 				}).addClass("btn-primary"));
 			});
-			if (frappe.user.has_role(["System Manager", "TNC Super Admin", "TNC Manager"])) {
+			// only for a student in a running offline batch: online students never use the attendance machine
+			if (frappe.user.has_role(["System Manager", "TNC Super Admin", "TNC Manager"])) frappe.xcall("tnc_v2_360ithub.essl.student_status", { student: frm.doc.name }).then((st) => {
+				if (!st || !st.offline) return;
 				frm.add_custom_button(__("Add to eSSL machines"), () => frappe.confirm(
 					__("Send {0} to the eSSL machines now? If there is no Biometric ID yet, the next number is given.", [frappe.utils.escape_html(frm.doc.student_name)]),
 					() => frappe.call({ method: "tnc_v2_360ithub.essl.add_student", args: { student: frm.doc.name }, freeze: true, freeze_message: __("Sending to eSSL…") }).then((r) => {
@@ -82,7 +84,8 @@ frappe.ui.form.on("Student", {
 							message: `${__("Status")}: <b>${frappe.utils.escape_html(l.status || "")}</b><br>${__("Biometric ID")}: <b>${frappe.utils.escape_html(l.employee_code || "")}</b><br><span class="small">${frappe.utils.escape_html(l.response || "")}</span><br>${l.status === "Success" ? __("Now enrol the fingerprint at the machine under this number.") : ""}` });
 						frm.reload_doc();
 					})), __("View"));
-			}
+			});
+			
 			frm.add_custom_button(__("Add Follow-up"), () => {
 				frappe.new_doc("Student Follow-Up", { reference_type: "Student", reference_name: frm.doc.name });
 			});
