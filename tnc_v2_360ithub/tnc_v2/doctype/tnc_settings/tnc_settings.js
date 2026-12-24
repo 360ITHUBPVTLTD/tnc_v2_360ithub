@@ -24,6 +24,12 @@ frappe.ui.form.on("TNC Settings", {
 						<a href="/app/essl-sync-log/${encodeURIComponent(l.name || "")}" target="_blank" class="small">${__("Open the log")}</a></div>`); });
 			d.show();
 		}, __("eSSL"));
+		frm.add_custom_button(__("Block students already on Fee Hold"), () => frappe.confirm(
+			__("Send a block to the attendance machine for every offline student who is on Fee Hold right now? Use this once, after Send to eSSL is switched on."),
+			() => frappe.call({ method: "tnc_v2_360ithub.essl.block_existing_holds", freeze: true, freeze_message: __("Sending…") }).then((r) => {
+				const x = r.message || {};
+				frappe.msgprint({ title: __("eSSL"), indicator: "green", message: __("Block sent for {0} student(s). Skipped (not in the test list): {1}. Without a Biometric ID (cannot be blocked): {2}.", [x.queued, x.skipped, (x.no_id || []).length]) + ((x.no_id || []).length ? "<br><small>" + x.no_id.join(", ") + "</small>" : "") });
+			})), __("eSSL"));
 		// Google Meet: connect once (Allow page for the TNC account), then test / sync by hand
 		const connected = !!frm.doc.meet_account;
 		frm.add_custom_button(connected ? __("Reconnect Google") : __("Connect Google Meet"), () => {

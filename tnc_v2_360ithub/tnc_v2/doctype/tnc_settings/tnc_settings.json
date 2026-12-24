@@ -40,6 +40,8 @@
   "attendance_hold_count_by",
   "attendance_late_grace",
   "attendance_class_source",
+  "attendance_one_machine",
+  "attendance_repeat_minutes",
   "timesheet_class_time_required",
   "attendance_lookback_days",
   "attendance_min_stay",
@@ -315,6 +317,20 @@
    "options": "Teacher timesheets\nBatch class days",
    "default": "Teacher timesheets",
    "description": "Teacher timesheets: a batch has a class on a date when a teacher logged one (From/To time on the row gives the class window). Batch class days: the Mon-Sun ticks and start time on the batch."
+  },
+  {
+   "fieldname": "attendance_one_machine",
+   "fieldtype": "Check",
+   "label": "One machine for check-in and check-out",
+   "default": "0",
+   "description": "Tick when students punch on a single machine (the face machine): the first punch of the day is the check-in, every later punch is a check-out, and the last one is the final check-out; the time inside runs from the first punch to the last. Leave unticked when there are separate IN and OUT machines."
+  },
+  {
+   "fieldname": "attendance_repeat_minutes",
+   "fieldtype": "Int",
+   "label": "Ignore repeat punches within (minutes)",
+   "default": "2",
+   "description": "A face machine records the same student again and again while the face stays in front of the camera. A punch by the same student within this many minutes of their previous punch is not saved. 0 = save every punch."
   },
   {
    "fieldname": "timesheet_class_time_required",

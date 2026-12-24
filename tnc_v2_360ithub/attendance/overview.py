@@ -152,8 +152,12 @@ def today_punches(batch, from_date=None, to_date=None):
 	students = frappe.get_all("Student Batch Enrollment", filters={"batch": batch, "docstatus": 1, "status": ["in", ["Active", "On Hold"]]}, pluck="student")
 	if not students:
 		return empty
-	rows = frappe.db.sql("""select student, student_name, date(punch_time) date, min(case when direction = 'IN' then punch_time end) in_time,
-			max(case when direction = 'OUT' then punch_time end) out_time, count(*) punches
+	# a punch with no direction (one face machine sends "INOUT") counts by time: the first is the check-in and,
+	# when there is more than one, the last is the check-out
+	rows = frappe.db.sql("""select student, student_name, date(punch_time) date,
+			coalesce(min(case when direction = 'IN' then punch_time end), min(case when ifnull(direction, '') = '' then punch_time end)) in_time,
+			coalesce(max(case when direction = 'OUT' then punch_time end),
+				case when sum(ifnull(direction, '') = '') > 1 then max(case when ifnull(direction, '') = '' then punch_time end) end) out_time, count(*) punches
 		from `tabStudent Punch Log` where student in %(students)s and punch_time between %(start)s and %(end)s
 		and ifnull(device_id, '') not like 'MEET:%%' group by student, student_name, date(punch_time)
 		order by date(punch_time) desc, coalesce(min(case when direction = 'IN' then punch_time end), max(punch_time))""",

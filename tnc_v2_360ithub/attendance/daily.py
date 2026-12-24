@@ -47,6 +47,7 @@ def _settings():
 		min_stay=cint(s.get("attendance_min_stay")),
 		cover_pct=cint(s.get("attendance_class_cover_pct")) or 75,
 		single_punch=s.get("attendance_single_punch") or "Partial",
+		one_machine=cint(s.get("attendance_one_machine")),
 		meet_connected=bool(s.get("meet_account")),
 		meet_presence_pct=cint(s.get("meet_presence_pct")) or 75,
 	)
@@ -137,10 +138,16 @@ def _punches(student, date, online=False, batch=None):
 	if codes:
 		values["devices"] = [f"meet:{c}" for c in codes]
 		own = "and lower(device_id) in %(devices)s"
-	return frappe.db.sql(f"""select punch_time, direction from `tabStudent Punch Log`
+	rows = frappe.db.sql(f"""select punch_time, direction from `tabStudent Punch Log`
 		where student = %(student)s and punch_time between %(start)s and %(end)s
 		and ifnull(device_id, '') {"like" if online else "not like"} 'MEET:%%' {own}
 		order by punch_time asc""", values, as_dict=True)
+	if not online and _settings().one_machine:
+		# one machine (TNC's face machine, Dec 2026): the first punch of the day is the check-in and
+		# every later one a check-out, whatever the machine reported; the last is the final check-out
+		for i, r in enumerate(rows):
+			r.direction = "IN" if i == 0 else "OUT"
+	return rows
 
 
 def _in_out(punches, date):
@@ -165,6 +172,9 @@ def _presence(in_dt, out_dt, date, punches=None):
 	day0 = get_datetime(f"{date} 00:00:00")
 	day1 = day0 + timedelta(days=1)
 	directed = [p for p in (punches or []) if p.direction in ("IN", "OUT")]
+	if directed and directed[0].direction == "IN" and sum(1 for p in directed if p.direction == "IN") == 1:
+		# one check-in then only check-outs (one machine): inside from the check-in to the LAST check-out
+		return [(in_dt or day0, out_dt or day1)]
 	if len(directed) >= 3:
 		# union of sessions: a student on a laptop and a phone at once is inside while any session
 		# is open (count INs and OUTs; OUT comes before IN at a tie so a re-join at the same second closes nothing)
@@ -402,6 +412,10 @@ def on_punch(doc, method=None):
 	"""Student Punch Log after_insert: refresh today's row for that student, so the list shows
 	Present / In time while the day is running. Absences are only written by the nightly run."""
 	date = getdate(doc.punch_time)
+	if doc.device_id != "MANUAL" and not str(doc.device_id or "").upper().startswith("MEET:") and (not doc.direction or _settings().one_machine):
+		# no IN / OUT from the machine (one face machine): label the whole day by time BEFORE attendance reads it
+		from tnc_v2_360ithub.attendance.punches import relabel_day
+		relabel_day(doc.student, date)
 	from tnc_v2_360ithub.admissions.fee_overview import on_held_punch
 	on_held_punch(doc.student, date)  # Fee Hold: front desk alert, whether or not a class is on today
 	for b in batches_with_class(date):
