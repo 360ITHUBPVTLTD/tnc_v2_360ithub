@@ -86,8 +86,9 @@ def _record_locked(punch, code, when, student, device, integration_request):
 	frappe.db.commit()
 	# same code at the same second is the same punch, whichever path delivered it: the live push
 	# reports the device serial, the nightly eSSL sync reports the device name
-	if frappe.db.exists("Student Punch Log", {"biometric_id": code, "punch_time": get_datetime(when)}):
-		return None
+	same = frappe.db.get_value("Student Punch Log", {"biometric_id": code, "punch_time": get_datetime(when)}, "name")
+	if same:
+		return same  # already recorded: handled, not "employee not found"
 	repeat = _recent_punch(student, when, device)
 	if repeat:
 		return repeat  # the same face / finger again within the repeat window: already recorded, nothing new
@@ -101,7 +102,12 @@ def _record_locked(punch, code, when, student, device, integration_request):
 		"device_name": str(punch.get("DeviceName") or "").strip(),
 		"integration_request": integration_request,
 	})
-	doc.insert(ignore_permissions=True)  # its after_insert labels the day by time and refreshes attendance
+	frappe.db.savepoint("tnc_punch")
+	try:
+		doc.insert(ignore_permissions=True)  # its after_insert labels the day by time and refreshes attendance
+	except Exception:
+		frappe.db.rollback(save_point="tnc_punch")  # all or nothing: the next delivery of this punch tries again
+		raise
 	frappe.db.commit()  # saved for everyone before the student's lock is let go
 	return doc.name
 
