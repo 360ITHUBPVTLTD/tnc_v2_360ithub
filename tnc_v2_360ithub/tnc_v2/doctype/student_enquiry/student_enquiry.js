@@ -31,6 +31,15 @@ frappe.ui.form.on("Student Enquiry", {
 		if (frm.__demo_fee_amount === undefined) frappe.db.get_single_value("TNC Settings", "demo_fee_amount").then((v) => { frm.__demo_fee_amount = flt(v) || 500; });
 		frm.trigger("render_overview");
 		if (frm.is_new()) return;
+		// converted into an offline batch: the student's Biometric ID (the number the face / finger is enrolled under), in big
+		if (frm.doc.student) frappe.xcall("tnc_v2_360ithub.essl.student_status", { student: frm.doc.student }).then((b) => {
+			if (!b || !b.offline) return;
+			const esc = frappe.utils.escape_html;
+			frm.dashboard.set_headline_alert(b.biometric_id
+				? `<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><span>${__("Student")} <a href="/app/student/${encodeURIComponent(frm.doc.student)}">${esc(frm.doc.student)}</a> · ${__("Biometric ID")}</span>
+					<b style="font-size:22px;letter-spacing:.04em">${esc(b.biometric_id)}</b><span class="small">${__("enrol the face / finger at the machine under this number")}</span></div>`
+				: `<b>${__("No Biometric ID yet")}</b> · <span class="small">${__("open the student and use View > Add to eSSL machines")}</span>`, b.biometric_id ? "green" : "orange");
+		});
 		// toolbar: Schedule Demo (green when attended, amber when scheduled) and Admit (blue). Everything else under More.
 		const more = __("More");
 		if (frm.doc.status === "Lost") {

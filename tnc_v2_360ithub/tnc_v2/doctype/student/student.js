@@ -7,9 +7,10 @@ frappe.ui.form.on("Student", {
 		});
 	},
 	refresh(frm) {
-		if (!frm.is_new() && !frm.doc.terms_accepted && frm.doc.status === "Active") {
-			frm.dashboard.clear_headline();
-			frm.dashboard.set_headline(`<span class="indicator-pill orange no-indicator-dot">${__("Form not submitted by student")}</span> ${__("Student has not filled the admission form yet, details are missing.")} ${frm.doc.enquiry ? `<a href="/app/student-enquiry/${frm.doc.enquiry}">${__("Send the form again from the enquiry")}</a>` : ""}`);
+		frm.__bio_html = ""; frm.__fee_html = "";
+		frm.__form_html = "";  // the title already says "form not submitted"; Resend admission form is the button above
+		if (frm.__form_html) {
+			frm.events.paint_headline(frm);
 		}
 		// the admission form was sent at Admit; while the student has not filled it, the counsellor can send the link again from here
 		if (!frm.is_new() && !frm.doc.terms_accepted && frm.doc.status === "Active" && frm.doc.enquiry) {
@@ -98,13 +99,27 @@ frappe.ui.form.on("Student", {
 		frappe.xcall("tnc_v2_360ithub.essl.student_status", { student: frm.doc.name }).then((b) => {
 			if (!b || !b.offline) return;
 			const esc = frappe.utils.escape_html;
-			const html = b.biometric_id
-				? `<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><span>${__("Biometric ID")}</span>
-					<b style="font-size:22px;letter-spacing:.04em">${esc(b.biometric_id)}</b>
-					<span class="small">${b.added ? __("on the attendance machine · enrol the face / finger under this number") : b.enabled ? __("not yet confirmed on the machine") : __("enrol the face / finger at the machine under this number")}</span></div>`
-				: `<b>${__("No Biometric ID yet")}</b> · <span class="small">${__("an offline student needs one to punch at the machine")}</span>`;
-			frm.dashboard.set_headline_alert(html, b.biometric_id ? "green" : "orange");
+			// the bar says what the machine itself says: on the machine (and under which name), and whether punches come
+			let state, note;
+			const mname = b.machine_name ? ` (${esc(b.machine_name.replace(/0/g, " "))})` : "";
+			if (!b.biometric_id) { state = "warn"; note = __("an offline student needs one to punch at the machine"); }
+			else if (b.last_punch && b.on_machine !== false) { state = "ok"; note = __("on the machine{0} · last punch {1}", [mname, frappe.datetime.str_to_user(b.last_punch)]); }
+			else if (b.last_punch) { state = "warn"; note = __("punches came from this number (last {0}), but the machine server does not list it now · check with the machine", [frappe.datetime.str_to_user(b.last_punch)]); }
+			else if (b.on_machine === false) { state = "bad"; note = __("NOT on the attendance machine · use View > Add to eSSL machines, or check the number"); }
+			else if (b.on_machine) { state = "warn"; note = __("on the machine{0} · no punch yet · enrol the face / finger under this number", [mname]); }
+			else { state = "warn"; note = __("no punch yet · enrol the face / finger at the machine under this number"); }
+			const html = `<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><span>${b.biometric_id ? __("Biometric ID") : `<b>${__("No Biometric ID yet")}</b>`}</span>
+				${b.biometric_id ? `<b style="font-size:22px;letter-spacing:.04em">${esc(b.biometric_id)}</b>` : ""}<span class="small">${note}</span></div>`;
+			const C = { ok: ["green-50", "#ecfdf5", "green-800", "#166534"], warn: ["yellow-50", "#fefce8", "yellow-800", "#854d0e"], bad: ["red-50", "#fef2f2", "red-700", "#b91c1c"] }[state];
+			frm.__bio_html = `<div style="padding:10px 14px;margin:-4px 0 8px;border-radius:8px;background:var(--${C[0]},${C[1]});color:var(--${C[2]},${C[3]})">${html}</div>`;
+			frm.events.paint_headline(frm);
 		});
+	},
+	paint_headline(frm) {
+		// one headline holds both: the Biometric ID (offline students) and the pending fee / missing documents
+		const parts = [frm.__bio_html || "", frm.__form_html || "", frm.__fee_html || ""].filter(Boolean);
+		frm.dashboard.clear_headline();
+		if (parts.length) frm.dashboard.set_headline(parts.join(""));
 	},
 	render_attendance(frm, period) {
 		const $w = frm.get_field("attendance_html").$wrapper;
@@ -168,14 +183,12 @@ frappe.ui.form.on("Student", {
 						},
 					});
 				});
-				frm.dashboard.clear_headline();
-				if (r.message.pending > 0) {
-					frm.dashboard.set_headline_alert(
+				frm.__fee_html = r.message.pending > 0
+					? `<div style="padding:10px 14px;border-radius:8px;background:${r.message.missing_docs ? "var(--orange-50,#fff7ed)" : "var(--blue-50,#eff6ff)"};color:${r.message.missing_docs ? "var(--orange-800,#9a3412)" : "var(--blue-800,#1e40af)"}">` +
 						`${__("Pending fee")}: <b>${format_currency(r.message.pending, "INR")}</b>` +
-						(r.message.missing_docs ? ` · ${r.message.missing_docs} ${__("document(s) missing")}` : ""),
-						r.message.missing_docs ? "orange" : "blue"
-					);
-				}
+						(r.message.missing_docs ? ` · ${r.message.missing_docs} ${__("document(s) missing")}` : "") + `</div>`
+					: "";
+				frm.events.paint_headline(frm);
 			},
 		});
 	},
