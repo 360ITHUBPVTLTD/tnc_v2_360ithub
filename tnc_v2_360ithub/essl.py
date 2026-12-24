@@ -83,11 +83,16 @@ def _queue(student, action, reason):
 	if not allowed:
 		log.status = "Skipped"; log.response = _("Testing: this student / Biometric ID is not in TNC Settings > Test: only these Biometric IDs.")
 	elif not code and action == "Add":
-		pass  # a new offline student: the next Biometric ID is given when the job runs (see run)
+		# a new offline student: give the Biometric ID now, so the counsellor sees it at once on the admission
+		# screen and on the student (the face / finger is enrolled at the machine under it). If the eSSL server
+		# cannot be reached, the background job gives it when it runs.
+		try:
+			code = assign_biometric_id(student)
+			log.employee_code = code
+		except Exception:
+			pass
 	elif not code:
 		log.status = "Skipped"; log.response = _("The student has no Biometric ID. Fill it on the student, then add them again.")
-	elif False:
-		log.status = "Skipped"; log.response = _("Testing: this Biometric ID is not in TNC Settings > Test: only these Biometric IDs.")
 	log.insert(ignore_permissions=True)
 	if log.status == "Pending" and not frappe.flags.essl_now:
 		frappe.enqueue("tnc_v2_360ithub.essl.run", queue="short", log=log.name, enqueue_after_commit=True)
@@ -132,23 +137,61 @@ def run(log):
 	frappe.db.commit()
 
 
+@frappe.whitelist()
+def student_status(student):
+	"""For the Student / Enquiry forms: the student's Biometric ID and whether they are on the machine."""
+	frappe.has_permission("Student", "read", student, throw=True)
+	code = frappe.db.get_value("Student", student, "biometric_id")
+	offline = any(is_offline(b) for b in frappe.get_all("Student Batch Enrollment",
+		filters={"student": student, "docstatus": 1, "status": ["in", ["Active", "On Hold"]]}, pluck="batch"))
+	last = frappe.get_all("eSSL Sync Log", filters={"student": student, "action": "Add"}, fields=["status", "response", "creation"], order_by="creation desc", limit=1)
+	return {"biometric_id": code, "offline": offline, "enabled": _settings().enabled,
+		"added": bool(last and last[0].status == "Success"), "last": last[0] if last else None}
+
+
+def _numbers(values):
+	return {int(str(c).strip()) for c in values if str(c or "").strip().isdigit()}
+
+
 def next_biometric_id():
-	"""The next free Biometric ID: one above the highest number in use on the eSSL server or in the system
-	(employee codes like EMP00007 are not numbers and are left out)."""
-	server = [int(c) for c in re.split(r"[,\s]+", _call("GetEmployeeCodes", EmployeeLocation="") or "") if c.strip().isdigit()]
-	system = [int(c) for c in frappe.get_all("Student", filters={"biometric_id": ["is", "set"]}, pluck="biometric_id") if str(c).strip().isdigit()]
-	return str(max(server + system + [0]) + 1)
+	"""The next free Biometric ID: one above the highest number in use anywhere - on the eSSL server (every
+	user on the machines, students and staff), on students and on employees in the system, and the last number
+	the system gave (so a number is never handed out twice, even if a student is later deleted). Codes like
+	EMP00007 are not numbers and are left out. Raises if the eSSL server cannot be read: guessing could clash
+	with a person who is only on the machine."""
+	server = _numbers(re.split(r"[,\s]+", _call("GetEmployeeCodes", EmployeeLocation="") or ""))
+	if not server:
+		raise frappe.ValidationError(_("The eSSL server returned no users; the Biometric ID is not given now and will be tried again."))
+	system = _numbers(frappe.get_all("Student", filters={"biometric_id": ["is", "set"]}, pluck="biometric_id"))
+	staff = _numbers(frappe.get_all("Employee", filters={"attendance_device_id": ["is", "set"]}, pluck="attendance_device_id")) if frappe.db.has_column("Employee", "attendance_device_id") else set()
+	row = frappe.db.sql("select defvalue from `tabDefaultValue` where parent = '__default' and defkey = 'tnc_last_biometric_id'")
+	last = cint(row[0][0]) if row else 0
+	return str(max(server | system | staff | {last, 0}) + 1)
 
 
 def assign_biometric_id(student):
-	"""Give a new offline student the next Biometric ID and save it on the Student (TNC, 15 Dec 2026:
-	no one adds people on the machines by hand any more, the system numbers them)."""
+	"""Give a new offline student the next Biometric ID and save it on the Student. One at a time: the counter
+	row (last number given) is locked with SELECT ... FOR UPDATE until this transaction ends, so a second
+	admission at the same moment waits and then takes the next number; nothing is committed early, so a failed
+	admission gives its number back. The number is checked free again under the lock."""
+	current = (frappe.db.get_value("Student", student, "biometric_id") or "").strip()
+	if current:
+		return current
+	key = "tnc_last_biometric_id"
+	lock = lambda: frappe.db.sql("select defvalue from `tabDefaultValue` where parent = '__default' and defkey = %s for update", key)
+	if not lock():
+		frappe.db.sql("""insert into `tabDefaultValue` (name, parent, parenttype, parentfield, defkey, defvalue, creation, modified, owner, modified_by)
+			values (%s, '__default', '__default', 'system_defaults', %s, '0', now(), now(), 'Administrator', 'Administrator')""", (frappe.generate_hash(length=10), key))
+		lock()
 	current = (frappe.db.get_value("Student", student, "biometric_id") or "").strip()
 	if current:
 		return current
 	code = next_biometric_id()
+	while frappe.db.exists("Student", {"biometric_id": code}):
+		code = str(int(code) + 1)
 	frappe.db.set_value("Student", student, "biometric_id", code, update_modified=False)
-	frappe.get_doc("Student", student).add_comment("Info", _("Biometric ID {0} given by the system for the eSSL machines. Enrol the fingerprint at the machine under this number.").format(code))
+	frappe.db.sql("update `tabDefaultValue` set defvalue = %s where parent = '__default' and defkey = %s", (code, key))
+	frappe.get_doc("Student", student).add_comment("Info", _("Biometric ID {0} given by the system for the attendance machine. Enrol the face / finger at the machine under this number.").format(code))
 	return code
 
 
@@ -167,6 +210,28 @@ def add_student(student):
 	if name and frappe.db.get_value("eSSL Sync Log", name, "status") == "Pending":
 		run(name)
 	return frappe.db.get_value("eSSL Sync Log", name, ["name", "status", "employee_code", "response"], as_dict=True) if name else None
+
+
+@frappe.whitelist()
+def block_existing_holds():
+	"""TNC Settings > eSSL > Block students already on Fee Hold: a one-time step after eSSL is switched on.
+	Students held before that never had a block sent; this sends it now for every offline student on Fee Hold."""
+	frappe.only_for(("System Manager", "TNC Super Admin", "TNC Manager"))
+	if not _settings().enabled:
+		frappe.throw(_("Switch on 'Send to eSSL' first."))
+	students = sorted({e.student for e in frappe.get_all("Student Batch Enrollment", filters={"docstatus": 1, "fee_hold": 1,
+		"status": ["in", ["Active", "On Hold"]]}, fields=["student", "batch"]) if is_offline(e.batch)})
+	out = {"queued": 0, "no_id": [], "skipped": 0}
+	for st in students:
+		name = _queue(st, "Block", _("Already on Fee Hold when eSSL was switched on."))
+		status = frappe.db.get_value("eSSL Sync Log", name, ["status", "employee_code"], as_dict=True) if name else None
+		if status and status.status == "Pending":
+			out["queued"] += 1
+		elif status and not status.employee_code:
+			out["no_id"].append(st)
+		else:
+			out["skipped"] += 1
+	return out
 
 
 @frappe.whitelist()

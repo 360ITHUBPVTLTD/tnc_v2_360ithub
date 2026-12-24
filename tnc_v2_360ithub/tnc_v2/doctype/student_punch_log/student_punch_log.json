@@ -16,6 +16,7 @@
   "column_break_1",
   "punch_time",
   "direction",
+  "direction_by_time",
   "section_device",
   "device_id",
   "device_name",
@@ -70,6 +71,13 @@
    "in_standard_filter": 1,
    "label": "Direction",
    "options": "\nIN\nOUT"
+  },
+  {
+   "fieldname": "direction_by_time",
+   "fieldtype": "Check",
+   "label": "IN / OUT worked out by time",
+   "read_only": 1,
+   "description": "Ticked when the machine did not say IN or OUT (one face machine): the first punch of the day is IN, later ones OUT."
   },
   {
    "fieldname": "section_device",

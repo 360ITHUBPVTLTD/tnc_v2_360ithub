@@ -420,7 +420,13 @@ frappe.ui.form.on("Student Enquiry", {
 					confirm_beyond_batch: v.confirm_beyond_batch, installments: JSON.stringify(rows), batch_change_confirmed: st.batch_ok === v.batch ? 1 : 0 }, freeze: true, freeze_message: __("Admitting...") }).then((res) => {
 					st.busy = false; d.hide(); const x = res.message;
 					const line = (l, val) => `<tr><td class="text-muted" style="padding:4px 12px 4px 0">${l}</td><td style="padding:4px 0"><b>${val}</b></td></tr>`;
-					frappe.msgprint({ title: __("Admitted"), indicator: "green", message: `<table>
+					const bio = x.offline ? (x.biometric_id
+						? `<div style="margin:0 0 14px;padding:14px 18px;border-radius:10px;border:2px solid var(--green-600,#16a34a);background:var(--green-50,#ecfdf5);color:var(--green-800,#166534)">
+							<div style="font-size:13px;font-weight:600">${__("Biometric ID for the attendance machine")}</div>
+							<div style="font-size:34px;font-weight:800;line-height:1.2">${frappe.utils.escape_html(x.biometric_id)}</div>
+							<div class="small">${__("Take the student to the machine and enrol their face / finger under this number.")}</div></div>`
+						: `<div style="margin:0 0 14px;padding:10px 14px;border-radius:8px;background:var(--yellow-50,#fefce8);color:var(--yellow-800,#854d0e)">${__("Biometric ID not given yet. It will show on the student page once the attendance machine connection gives it.")}</div>`) : "";
+					frappe.msgprint({ title: __("Admitted"), indicator: "green", message: bio + `<table>
 						${line(__("Student"), `<a href="/app/student/${x.student}">${x.student}</a>`)}${line(__("Enrolment"), `<a href="/app/student-batch-enrollment/${x.enrollment}">${x.enrollment}</a>`)}
 						${line(__("Fee order"), `<a href="/app/sales-order/${x.sales_order}">${x.sales_order}</a> · ${money(x.grand_total)}`)}${x.demo_fee_adjusted ? line(__("Demo fee adjusted"), money(x.demo_fee_adjusted)) : ""}
 						${line(__("To collect"), money(x.pending) + ` · <span class="text-muted">${__("Receive Payment from the student's Payments tab")}</span>`)}

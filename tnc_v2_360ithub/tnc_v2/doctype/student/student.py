@@ -10,6 +10,17 @@ from tnc_v2_360ithub.admissions.setup import CUSTOMER_GROUP, ensure_customer_gro
 
 
 class Student(Document):
+	def check_biometric_id(self):
+		"""One Biometric ID = one person on the attendance machine: a number already on another student is refused."""
+		code = (self.biometric_id or "").strip()
+		self.biometric_id = code or None
+		if not code:
+			return
+		other = frappe.db.get_value("Student", {"biometric_id": code, "name": ["!=", self.name or ""]}, ["name", "student_name"], as_dict=True)
+		if other:
+			frappe.throw(_("Biometric ID {0} already belongs to {1} ({2}). One number can belong to one student only.").format(
+				code, other.student_name, frappe.utils.get_link_to_form("Student", other.name)), title=_("Biometric ID in use"))
+
 	def guard_hold_mirror(self):
 		# Student.status mirrors the enrolments. A hold is released on the enrolment (with remarks),
 		# never by editing the student; an edit here is put back and the user is told where to go.
@@ -49,6 +60,7 @@ class Student(Document):
 	def validate(self):
 		from tnc_v2_360ithub.tnc_v2.doctype.student_enquiry.student_enquiry import guard_counsellor
 		guard_counsellor(self)  # only an admin can change the counsellor (TNC, 22 Dec 2026)
+		self.check_biometric_id()
 		self.guard_hold_mirror()
 		if self.mobile:
 			self.mobile = self.mobile.strip()

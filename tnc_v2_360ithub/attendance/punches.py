@@ -16,6 +16,36 @@ def _direction(punch):
 	return "IN" if d in ("IN", "0", "ENTRY") else "OUT" if d in ("OUT", "1", "EXIT") else ""
 
 
+def _recent_punch(student, when, device):
+	"""TNC Settings > Ignore repeat punches within (minutes): the student's punch on a machine within that many
+	minutes before this one (a face machine fires several times while the face stays in front of it)."""
+	from datetime import timedelta
+	from frappe.utils import cint
+	minutes = cint(frappe.db.get_single_value("TNC Settings", "attendance_repeat_minutes"))
+	if minutes <= 0 or device == "MANUAL" or str(device).upper().startswith("MEET:"):
+		return None
+	t = get_datetime(when)
+	return frappe.db.get_value("Student Punch Log", {"student": student, "punch_time": ["between", [t - timedelta(minutes=minutes), t]],
+		"device_id": ["not like", "MEET:%"]}, "name")
+
+
+def relabel_day(student, day):
+	"""Label a student's machine punches of one day by time: the first IN, every later one OUT.
+	Used when TNC Settings > One machine for check-in and check-out is ticked, and for a machine that sends
+	no IN / OUT (the face machine sends "INOUT"). Redone for the whole day after each punch, so a punch that
+	arrives late or out of order (a sync after a network gap) still ends up right. Punches whose IN / OUT
+	came from the machine itself (two machines) and manual punches are left as they are."""
+	one = frappe.db.get_single_value("TNC Settings", "attendance_one_machine")
+	rows = frappe.db.sql("""select name, direction, direction_by_time from `tabStudent Punch Log` where student = %s and date(punch_time) = %s
+		and ifnull(device_id, '') not like 'MEET:%%' and ifnull(device_id, '') != 'MANUAL' order by punch_time, creation""", (student, day), as_dict=True)
+	if not one:
+		rows = [r for r in rows if not r.direction or r.direction_by_time]
+	for i, r in enumerate(rows):
+		want = "IN" if i == 0 else "OUT"
+		if r.direction != want or not r.direction_by_time:
+			frappe.db.set_value("Student Punch Log", r.name, {"direction": want, "direction_by_time": 1}, update_modified=False)
+
+
 def _code(punch):
 	for k in ("EmployeeCode", "UserId", "employee_code", "badgenumber", "enroll_id"):
 		if punch.get(k) not in (None, ""):
@@ -38,6 +68,9 @@ def record_punch(punch, integration_request=None):
 	# reports the device serial, the nightly eSSL sync reports the device name
 	if frappe.db.exists("Student Punch Log", {"biometric_id": code, "punch_time": get_datetime(when)}):
 		return None
+	repeat = _recent_punch(student, when, device)
+	if repeat:
+		return repeat  # the same face / finger again within the repeat window: already recorded, nothing new
 	doc = frappe.get_doc({
 		"doctype": "Student Punch Log",
 		"biometric_id": code,
@@ -48,7 +81,7 @@ def record_punch(punch, integration_request=None):
 		"device_name": str(punch.get("DeviceName") or "").strip(),
 		"integration_request": integration_request,
 	})
-	doc.insert(ignore_permissions=True)
+	doc.insert(ignore_permissions=True)  # its after_insert labels the day by time and refreshes attendance
 	return doc.name
 
 

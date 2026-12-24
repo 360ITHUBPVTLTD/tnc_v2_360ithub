@@ -216,4 +216,6 @@ def admit(enquiry, batch, number_of_installments=1, installment_gap_days=30, fir
 	pending, paid = pending_on_order(frappe.get_doc("Sales Order", en.sales_order))
 	next_due = next(((r.due_date, flt(r.amount)) for r in sorted(en.installments, key=lambda x: getdate(x.due_date)) if True), (None, 0))
 	return {"student": student, "enrollment": en.name, "sales_order": en.sales_order, "receipt": receipt, "form_sent": form_sent,
+		"biometric_id": frappe.db.get_value("Student", student, "biometric_id"),
+		"offline": (frappe.db.get_value("Student Batch", batch, "mode") or "") == "Offline",
 		"net_payable": flt(en.net_payable), "demo_fee_adjusted": flt(en.demo_fee_adjusted), "paid": paid, "pending": pending, "grand_total": flt(so.grand_total)}

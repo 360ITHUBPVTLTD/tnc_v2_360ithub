@@ -17,6 +17,7 @@ frappe.ui.form.on("Student", {
 			tnc_link_button(frm, { label: __("Resend admission form"), enquiry: frm.doc.enquiry, preview: P + "admission_link_preview", send: P + "send_admission_link",
 				hint: __("The admission form link is added automatically at the end of the message."), state: "partial", title: __("Student has not filled the admission form. Send the link again on WhatsApp.") });
 		}
+		frm.events.show_biometric(frm);
 		frm.trigger("render_overview");
 		frm.trigger("render_payments");
 		frm.trigger("render_followups");
@@ -90,6 +91,20 @@ frappe.ui.form.on("Student", {
 				frm.add_custom_button(__("Sales Orders"), () => frappe.set_route("List", "Sales Order", { student: frm.doc.name }), __("View"));
 			}
 		}
+	},
+	show_biometric(frm) {
+		// offline student: the Biometric ID (the number the face / finger is enrolled under at the machine), in big
+		if (frm.is_new()) return;
+		frappe.xcall("tnc_v2_360ithub.essl.student_status", { student: frm.doc.name }).then((b) => {
+			if (!b || !b.offline) return;
+			const esc = frappe.utils.escape_html;
+			const html = b.biometric_id
+				? `<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><span>${__("Biometric ID")}</span>
+					<b style="font-size:22px;letter-spacing:.04em">${esc(b.biometric_id)}</b>
+					<span class="small">${b.added ? __("on the attendance machine · enrol the face / finger under this number") : b.enabled ? __("not yet confirmed on the machine") : __("enrol the face / finger at the machine under this number")}</span></div>`
+				: `<b>${__("No Biometric ID yet")}</b> · <span class="small">${__("an offline student needs one to punch at the machine")}</span>`;
+			frm.dashboard.set_headline_alert(html, b.biometric_id ? "green" : "orange");
+		});
 	},
 	render_attendance(frm, period) {
 		const $w = frm.get_field("attendance_html").$wrapper;
