@@ -457,7 +457,7 @@
   "is_hidden": 0,
   "label": "TNC Admissions",
   "links": [],
-  "modified": "2026-10-22 16:23:50.277422",
+  "modified": "2026-12-28 12:30:00.000000",
   "modified_by": "Administrator",
   "module": "TNC v2",
   "name": "TNC Admissions",
@@ -620,5 +620,112 @@
    }
   ],
   "title": "TNC Admissions"
+ },
+ {
+  "creation": "2026-12-28 12:30:00.000000",
+  "docstatus": 0,
+  "doctype": "Workspace",
+  "hide_custom": 0,
+  "icon": "dashboard",
+  "idx": 0,
+  "indicator_color": "green",
+  "is_hidden": 0,
+  "label": "Director Dashboard",
+  "modified": "2026-12-28 14:30:00.000000",
+  "modified_by": "Administrator",
+  "module": "TNC v2",
+  "name": "Director Dashboard",
+  "owner": "Administrator",
+  "public": 1,
+  "sequence_id": 0.5,
+  "title": "Director Dashboard",
+  "roles": [],
+  "content": "[{\"id\": \"hs\", \"type\": \"header\", \"data\": {\"text\": \"<span class=\\\"h4\\\"><b>Shortcuts</b></span>\", \"col\": 12}}, {\"id\": \"sc0\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Enquiry Overview\", \"col\": 3}}, {\"id\": \"sc1\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Fee Overview\", \"col\": 3}}, {\"id\": \"sc2\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Attendance Overview\", \"col\": 3}}, {\"id\": \"sc3\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Follow-ups\", \"col\": 3}}, {\"id\": \"sc4\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Task Dashboard\", \"col\": 3}}, {\"id\": \"sc5\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Student\", \"col\": 3}}, {\"id\": \"sc6\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Teachers Timesheet\", \"col\": 3}}, {\"id\": \"sc7\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Expense Claim\", \"col\": 3}}, {\"id\": \"sc8\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Enquiry Funnel\", \"col\": 3}}, {\"id\": \"sc9\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Attendance Summary\", \"col\": 3}}, {\"id\": \"sc10\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"TNC Settings\", \"col\": 3}}]",
+  "shortcuts": [
+   {
+    "color": "Blue",
+    "doc_view": "",
+    "label": "Enquiry Overview",
+    "link_to": "enquiry-overview",
+    "type": "Page"
+   },
+   {
+    "color": "Green",
+    "doc_view": "",
+    "label": "Fee Overview",
+    "link_to": "fee-overview",
+    "type": "Page"
+   },
+   {
+    "color": "Green",
+    "doc_view": "",
+    "label": "Attendance Overview",
+    "link_to": "attendance-overview",
+    "type": "Page"
+   },
+   {
+    "color": "Red",
+    "doc_view": "",
+    "label": "Follow-ups",
+    "link_to": "follow-ups",
+    "type": "Page"
+   },
+   {
+    "color": "Grey",
+    "doc_view": "",
+    "label": "Task Dashboard",
+    "link_to": "task-dashboard",
+    "type": "Page"
+   },
+   {
+    "color": "Green",
+    "doc_view": "",
+    "label": "Student",
+    "link_to": "Student",
+    "type": "DocType"
+   },
+   {
+    "color": "Orange",
+    "doc_view": "",
+    "label": "Teachers Timesheet",
+    "link_to": "Teachers Timesheet",
+    "type": "DocType"
+   },
+   {
+    "color": "Orange",
+    "doc_view": "",
+    "label": "Expense Claim",
+    "link_to": "Expense Claim",
+    "type": "DocType"
+   },
+   {
+    "color": "Blue",
+    "doc_view": "",
+    "label": "Enquiry Funnel",
+    "link_to": "Enquiry Funnel",
+    "type": "Report",
+    "report_ref_doctype": "Student Enquiry"
+   },
+   {
+    "color": "Blue",
+    "doc_view": "",
+    "label": "Attendance Summary",
+    "link_to": "Student Attendance Summary",
+    "type": "Report",
+    "report_ref_doctype": "Student Attendance"
+   },
+   {
+    "color": "Grey",
+    "doc_view": "",
+    "label": "TNC Settings",
+    "link_to": "TNC Settings",
+    "type": "DocType"
+   }
+  ],
+  "number_cards": [],
+  "links": [],
+  "charts": [],
+  "quick_lists": [],
+  "custom_blocks": []
  }
 ]

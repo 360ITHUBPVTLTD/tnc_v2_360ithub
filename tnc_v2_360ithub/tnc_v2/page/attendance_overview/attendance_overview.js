@@ -119,6 +119,15 @@ frappe.pages["attendance-overview"].on_page_load = function (wrapper) {
 	};
 	const kpi = (n, l, c, ico, pop) => `<div class="card kpi ${c}${pop ? " pop" : ""}"${pop ? ` data-pop="${pop}" title="${__("Click for details")}"` : ""}><div class="ico">${ICONS[ico] || ico}</div><div><b>${n}</b><span>${l}</span></div></div>`;
 	// wide only for tables with many columns; the rest open at the normal dialog width
+	// fee state on the Attendance Hold list: pending, overdue days and the Fee Hold tag (same numbers as Fee Overview)
+	const feeCell = (f) => {
+		if (!f) return `<span class="text-muted">—</span>`;
+		const money = (v) => format_currency(v, "INR", 0);
+		if (f.pending <= 0.5) return `<span style="color:#16a34a;font-weight:600">${__("Paid")}</span>`;
+		return `<b style="color:#dc2626">${money(f.pending)}</b> ${__("pending")}`
+			+ (f.overdue_amount > 0.5 ? `<br><small style="color:#dc2626">${__("{0} overdue · {1} days", [money(f.overdue_amount), f.overdue_days])}</small>` : "")
+			+ (f.fee_hold ? `<br><span class="pill Absent">${__("Fee Hold")}</span>` : "");
+	};
 	const popTable = (title, head, rows, wide = false) => {
 		const d = new frappe.ui.Dialog({ title, size: wide ? "extra-large" : "large", fields: [{ fieldtype: "HTML", fieldname: "body" }] });
 		d.fields_dict.body.$wrapper.html(`<style>.att-pop td, .att-pop th { border: 1px solid #94a3b8 !important; padding: 8px 10px !important; vertical-align: top; } .att-pop th { background: #e2e8f0; font-weight: 700; color: #0f172a; white-space: nowrap; } .att-pop thead th { position: sticky; top: 0; z-index: 3; box-shadow: 0 1px 0 #94a3b8, 0 -1px 0 #94a3b8; } .att-pop { margin: 0 !important; } .att-pop thead th::before { content: ''; position: absolute; left: -1px; right: -1px; top: -24px; height: 24px; background: #fff; } .att-pop td[rowspan] { background: #f8fafc; white-space: nowrap; } .att-pop tbody tr:nth-child(even) td { background: #fafafa; } .att-pop .nw { white-space: nowrap; } .att-pop a, .att-pop a.plink { color: #2563eb; text-decoration: underline; font-weight: 600; }</style><div class="att-pop-tools" style="display:flex;gap:12px;align-items:center;margin-bottom:10px"><input type="search" class="form-control att-pop-q" style="max-width:360px" placeholder="${__("Search anything: name, mobile, date, time, status…")}"><small class="text-muted"><span class="att-pop-n">${rows.length}</span> ${__("shown")}</small></div><div style="max-height:70vh;overflow-y:auto;overflow-x:hidden"><table class="table table-bordered att-pop" style="font-size:13px;width:100%;margin:0"><thead><tr>${head.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.join("") || `<tr><td colspan="${head.length}" class="text-muted">${__("Nothing to show.")}</td></tr>`}</tbody></table></div>`);
@@ -243,8 +252,8 @@ frappe.pages["attendance-overview"].on_page_load = function (wrapper) {
 							rows.map(r => `<tr>${many ? `<td class="nw">${frappe.datetime.str_to_user(r.date)}</td>` : ""}<td><a href="/app/student/${esc(r.student)}">${esc(r.student_name || r.student)}</a></td><td class="nw">${r.mobile ? `<a href="tel:${esc(r.mobile)}">${esc(r.mobile)}</a>` : "—"}</td><td class="nw">${hhmm(r.in_time) || `<span style="color:#b45309">${__("no IN")}</span>`}</td><td class="nw">${hhmm(r.out_time) || `<span style="color:#b45309">${d.today.is_today ? __("not yet") : __("no OUT")}</span>`}</td><td>${r.punches}</td></tr>`)); }
 					if (which === "low") popTable(__("Students below 75%"), [__("Student"), __("Attendance"), __("Days"), __("Classes"), __("Consecutive absences")],
 						d.students.filter(s => (s.classes ? s.class_pct : s.day_pct) < 75).map(s => `<tr><td><a href="/app/student/${esc(s.student)}">${esc(s.student_name)}</a></td><td>${bar(s.classes ? s.class_pct : s.day_pct)}</td><td>${s.present + s.late}/${s.days}</td><td>${s.classes ? `${s.classes_present}/${s.classes}` : "—"}</td><td>${s.consecutive_absences || 0}</td></tr>`));
-					if (which === "hold") popTable(__("Students on Attendance Hold"), [__("Student"), __("Since"), __("Reason"), __("Consecutive absences")],
-						(d.held || []).map(s => `<tr><td><a href="/app/student/${esc(s.student)}">${esc(s.student_name)}</a><br><a href="/app/student/${esc(s.student)}" style="font-size:12px;font-weight:400">${__("Release Hold")}</a></td><td>${s.hold_on ? frappe.datetime.str_to_user(s.hold_on) : ""}</td><td>${esc(s.hold_reason || "")}</td><td>${s.consecutive_absences}</td></tr>`));
+					if (which === "hold") popTable(__("Students on Attendance Hold"), [__("Student"), __("Mobile"), __("Since"), __("Reason"), __("Consecutive absences"), __("Fee")],
+						(d.held || []).map(s => `<tr><td><a href="/app/student/${esc(s.student)}">${esc(s.student_name)}</a><br><a href="/app/student/${esc(s.student)}" style="font-size:12px;font-weight:400">${__("Release Hold")}</a></td><td class="nw">${esc(s.mobile || "")}</td><td>${s.hold_on ? frappe.datetime.str_to_user(s.hold_on) : ""}</td><td>${esc(s.hold_reason || "")}</td><td>${s.consecutive_absences}</td><td class="nw">${feeCell(s.fee)}</td></tr>`), true);
 				});
 				$body.find("#stu-q").on("input", (e) => { const q = e.target.value.toLowerCase(); $body.find("tr[data-student]").each((i, tr) => { tr.hidden = q && !$(tr).text().toLowerCase().includes(q); }); });
 			}

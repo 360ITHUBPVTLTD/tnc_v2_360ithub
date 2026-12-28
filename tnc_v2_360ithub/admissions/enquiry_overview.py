@@ -105,6 +105,8 @@ def get_overview(batch=None, counsellor=None, from_date=None, to_date=None):
 	batch_names = {b.name: b.batch_name for b in frappe.get_all("Student Batch", fields=["name", "batch_name"])}
 
 	enq_of = {e.name: e for e in enquiries}
+	# Biometric ID of the admitted student (TNC 25 Dec): shown serial-wise so a skipped number is caught at once
+	bio_of = dict(frappe.get_all("Student", filters={"name": ["in", [e.student for e in enquiries if e.student] or [""]]}, fields=["name", "biometric_id"], as_list=True))
 	rows = []
 	for e in enquiries:
 		f = by_enq.get(e.name, {"done": 0, "open": 0, "last_on": None, "last_notes": None, "next_on": None, "open_name": None, "open_notes": None})
@@ -118,6 +120,7 @@ def get_overview(batch=None, counsellor=None, from_date=None, to_date=None):
 			"counsellor": e.counsellor, "counsellor_name": user_names.get(e.counsellor) or e.counsellor or "", "batch": e.batch_interested,
 			"batch_name": batch_names.get(e.batch_interested) or e.batch_interested or "", "mode": e.preferred_mode, "source": e.source,
 			"converted_on": e.converted_on, "lost_reason": e.lost_reason, "student": e.student,
+			"biometric_id": (bio_of.get(e.student) or "").strip() if e.student else "",
 			"followups_done": f["done"], "followups_open": f["open"], "last_followup_on": f["last_on"], "last_followup_notes": f["last_notes"],
 			"next_followup_on": nxt, "next_followup": f["open_name"], "next_followup_notes": f["open_notes"], "due": due,
 			"demo_attended": dm["attended"] > 0 or e.status == "Demo Attended", "demos": dm["scheduled"],
@@ -196,7 +199,13 @@ def get_overview(batch=None, counsellor=None, from_date=None, to_date=None):
 	converted_elsewhere = frappe.db.sql("""select count(*) from `tabStudent Enquiry` k where k.batch_interested = %s and k.status = 'Converted'
 		and not exists(select 1 from `tabStudent Batch Enrollment` e where e.student = k.student and e.batch = %s and e.docstatus = 1 and e.status in ('Active', 'On Hold'))""", (batch, batch))[0][0] if b else None
 	from tnc_v2_360ithub.branding import institute_logo
+	# every Biometric ID in use (any student, any batch, and staff): a number in none of these is really skipped
+	from tnc_v2_360ithub.essl import _numbers
+	bio_taken = _numbers(frappe.get_all("Student", filters={"biometric_id": ["is", "set"]}, pluck="biometric_id"))
+	if frappe.db.has_column("Employee", "attendance_device_id"):
+		bio_taken |= _numbers(frappe.get_all("Employee", filters={"attendance_device_id": ["is", "set"]}, pluck="attendance_device_id"))
 	return {
+		"bio_taken": sorted(bio_taken),
 		"logo": institute_logo(), "manager": manager, "batch": dict(b, name=batch) if b else None, "counsellor": counsellor, "counsellor_name": user_names.get(counsellor) or (frappe.db.get_value("User", counsellor, "full_name") if counsellor else None),
 		"from_date": from_date or None, "to_date": to_date or None, "enrolled": enrolled, "enrolled_other": enrolled_other, "converted_elsewhere": converted_elsewhere,
 		"total": total, "converted": converted, "lost": status_counts["Lost"], "open": total - converted - status_counts["Lost"],

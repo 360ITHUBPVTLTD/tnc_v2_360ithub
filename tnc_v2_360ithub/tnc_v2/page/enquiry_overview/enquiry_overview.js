@@ -124,7 +124,7 @@ frappe.pages["enquiry-overview"].on_page_load = function (wrapper) {
 		x: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/></svg>',
 	};
 	const kpi = (n, l, c, ico, pop) => `<div class="card kpi ${c}${pop ? " pop" : ""}"${pop ? ` data-pop="${pop}" title="${__("Click for the list")}"` : ""}><div class="ico">${ICONS[ico] || ico}</div><div><b>${n}</b><span>${l}</span></div></div>`;
-	const POP_SORT = [["student_name", "s"], ["batch_name", "s"], ["status", "s"], ["counsellor_name", "s"], ["followups_done", "n"], ["next_followup_on", "d"], ["last_followup_on", "d"], null];
+	const POP_SORT = [["student_name", "s"], ["biometric_num", "n"], ["batch_name", "s"], ["status", "s"], ["counsellor_name", "s"], ["followups_done", "n"], ["next_followup_on", "d"], ["last_followup_on", "d"], null];
 	const popTable = (title, head, rows, wide = false, sub = "", data = null) => {
 		const d = new frappe.ui.Dialog({ title, size: wide ? "extra-large" : "large", fields: [{ fieldtype: "HTML", fieldname: "body" }] });
 		d.$wrapper.on("click", "[data-logcall]", (e) => { const $b = $(e.currentTarget); logCall($b.attr("data-logcall"), $b.attr("data-name"), () => d.hide(), $b.attr("data-plan"), $b.attr("data-due")); });
@@ -134,7 +134,7 @@ frappe.pages["enquiry-overview"].on_page_load = function (wrapper) {
 		const view = { chip: "", q: "", sort: null, dir: 1 };
 		const shown = () => {
 			if (!data) return null;
-			let out = data.filter(x => (!view.chip || x.status === view.chip) && (!view.q || [x.student_name, x.mobile, x.counsellor_name, x.batch_name, x.status, x.last_followup_notes, x.next_followup_notes, x.source].join(" ").toLowerCase().includes(view.q)));
+			let out = data.filter(x => (!view.chip || x.status === view.chip) && (!view.q || [x.student_name, x.biometric_id, x.mobile, x.counsellor_name, x.batch_name, x.status, x.last_followup_notes, x.next_followup_notes, x.source].join(" ").toLowerCase().includes(view.q)));
 			if (view.sort) {
 				const [k, t] = view.sort, v = (x) => t === "n" ? cint(x[k]) : t === "d" ? (x[k] || "") : (x[k] || "").toString().toLowerCase();
 				out = out.slice().sort((a, b) => (v(a) > v(b) ? 1 : v(a) < v(b) ? -1 : 0) * view.dir);
@@ -160,6 +160,33 @@ frappe.pages["enquiry-overview"].on_page_load = function (wrapper) {
 			});
 		}
 		if (data) {
+			data.forEach(x => { x.biometric_num = cint(x.biometric_id); });
+			// skipped Biometric IDs (TNC 25 Dec): between the lowest and highest number in this list, every number that
+			// no student (any batch) and no staff member has. Newest gaps first, as those are the ones to chase.
+			const nums = data.map(x => x.biometric_num).filter(Boolean);
+			if (nums.length > 1) {
+				const taken = new Set((state.last && state.last.bio_taken) || []), lo = Math.min(...nums), hi = Math.max(...nums), gaps = [];
+				for (let n = hi - 1; n > lo; n--) if (!taken.has(n)) gaps.push(n);
+				// skipped numbers in blocks of 100, newest block first: each block says how many are missing;
+				// click a block to see its numbers
+				const blocks = [];
+				for (let b = Math.floor(hi / 100) * 100; b >= Math.floor(lo / 100) * 100; b -= 100) {
+					const from = Math.max(b, lo), to = Math.min(b + 99, hi);
+					blocks.push({ from, to, missing: gaps.filter(n => n >= from && n <= to) });
+				}
+				sub += `<div class="bio-gaps" style="background:${gaps.length ? "#fef3c7" : "#dcfce7"};border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:13px">`
+					+ `<b>${gaps.length ? __("Missing Biometric IDs: {0}", [gaps.length]) : __("No Biometric ID is missing.")}</b> <span class="text-muted">${__("numbers {0} to {1} · no student or staff has these · click a block to see the numbers", [lo, hi])}</span>`
+					+ `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${blocks.map((x, k) => `<button class="btn btn-xs ${x.missing.length ? "btn-default" : "btn-success"}" data-bio-block="${k}" ${x.missing.length ? "" : "disabled"} style="border-radius:12px">${x.from}–${x.to}: <b style="color:${x.missing.length ? "#b91c1c" : "inherit"}">${x.missing.length}</b> ${__("missing")}</button>`).join("")}</div>`
+					+ `<div data-bio-list style="display:none;margin-top:8px;padding:8px 10px;background:#fff;border-radius:6px;line-height:1.8"></div></div>`;
+				d.$wrapper.on("click", "[data-bio-block]", (e) => {
+					const x = blocks[cint($(e.currentTarget).attr("data-bio-block"))], $l = d.$wrapper.find("[data-bio-list]");
+					const same = $l.is(":visible") && $l.attr("data-open") === `${x.from}`;
+					d.$wrapper.find("[data-bio-block]").removeClass("btn-primary");
+					if (same) { $l.hide().attr("data-open", ""); return; }
+					$(e.currentTarget).addClass("btn-primary");
+					$l.attr("data-open", `${x.from}`).html(`<b>${__("Missing between {0} and {1}", [x.from, x.to])} (${x.missing.length}):</b> ${x.missing.join(", ")}`).show();
+				});
+			}
 			sub += `<div class="enq-pop-tools"><input type="search" data-pop-q placeholder="${__("Search by mobile number, name, counsellor, notes")}"><small class="text-muted"><span data-pop-count>${data.length}</span> ${__("shown · click a column heading to sort")}</small></div>`;
 			d.$wrapper.on("input", "[data-pop-q]", (e) => { view.q = ($(e.currentTarget).val() || "").toLowerCase(); redraw(); });
 			d.$wrapper.on("click", "th[data-sort]", (e) => {
@@ -186,9 +213,9 @@ frappe.pages["enquiry-overview"].on_page_load = function (wrapper) {
 			return h + rowOf(r);
 		});
 	};
-	const popRow = (r) => `<tr class="${r.group}"><td>${enqLink(r)}</td><td>${esc(r.batch_name || "")}</td><td>${pill(r.status)}</td><td class="nw">${esc(r.counsellor_name)}</td><td class="nw"><a href="/app/student-follow-up?reference_name=${encodeURIComponent(r.name)}&status=Closed">${r.followups_done} ${__("done")}</a>${r.followups_open ? ` · <a href="${r.next_followup ? `/app/student-follow-up/${esc(r.next_followup)}` : `/app/student-follow-up?reference_name=${encodeURIComponent(r.name)}&status=Open`}">${r.followups_open} ${__("open")}</a>` : ""}</td><td>${nextCell(r)}</td><td class="notes">${esc(r.last_followup_notes || "")}</td><td>${callBtn(r)}</td></tr>`;
+	const popRow = (r) => `<tr class="${r.group}"><td>${enqLink(r)}</td><td class="nw">${r.biometric_id ? `<b style="font-size:15px">${esc(r.biometric_id)}</b>` : (r.status === "Converted" ? `<span style="color:#dc2626">${__("none")}</span>` : "")}</td><td>${esc(r.batch_name || "")}</td><td>${pill(r.status)}</td><td class="nw">${esc(r.counsellor_name)}</td><td class="nw"><a href="/app/student-follow-up?reference_name=${encodeURIComponent(r.name)}&status=Closed">${r.followups_done} ${__("done")}</a>${r.followups_open ? ` · <a href="${r.next_followup ? `/app/student-follow-up/${esc(r.next_followup)}` : `/app/student-follow-up?reference_name=${encodeURIComponent(r.name)}&status=Open`}">${r.followups_open} ${__("open")}</a>` : ""}</td><td>${nextCell(r)}</td><td class="notes">${esc(r.last_followup_notes || "")}</td><td>${callBtn(r)}</td></tr>`;
 	const popRows = (rows) => grouped(rows, POP_HEAD.length, popRow);
-	const POP_HEAD = [__("Enquiry"), __("Batch"), __("Status"), __("Counsellor"), __("Follow-ups"), __("Next follow-up"), __("Last call"), ""];
+	const POP_HEAD = [__("Enquiry"), __("Biometric ID"), __("Batch"), __("Status"), __("Counsellor"), __("Follow-ups"), __("Next follow-up"), __("Last call"), ""];
 	const nextCell = (r) => `${dueCell(r)}${r.next_followup_notes && OPEN.includes(r.status) ? `<br><small class="notes">${esc(r.next_followup_notes.slice(0, 80))}${r.next_followup_notes.length > 80 ? "…" : ""}</small>` : ""}`;
 	const OPEN = ["New", "Demo Scheduled", "Demo Attended"];
 	const callBtn = (r) => OPEN.includes(r.status) ? `<button class="btn btn-xs btn-default" data-logcall="${esc(r.name)}" data-name="${esc(r.student_name || r.mobile || r.name)}" data-plan="${esc(r.next_followup_notes || "")}" data-due="${esc(r.next_followup_on || "")}">${r.followups_open ? __("Follow-up") : __("First follow-up")}</button>` : "";

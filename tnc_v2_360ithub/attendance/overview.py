@@ -108,6 +108,18 @@ def batch_overview(batch, from_date, to_date):
 	# the card and its list read the same enrolments, so a student with no attendance rows in the period still shows
 	held = frappe.get_all("Student Batch Enrollment", filters={"batch": batch, "docstatus": 1, "status": "On Hold"},
 		fields=["student", "student_name", "hold_type", "hold_on", "hold_reason", "consecutive_absences"], order_by="hold_on desc, student_name")
+	# the popup search says "name, mobile…": carry the mobile so a search by number finds the student
+	mobiles = dict(frappe.get_all("Student", filters={"name": ["in", [h.student for h in held] or [""]]}, fields=["name", "mobile"], as_list=True))
+	# fee visibility on the hold list (TNC 25 Dec): pending, overdue and Fee Hold from the same numbers as Fee Overview
+	fees = {}
+	if held:
+		from tnc_v2_360ithub.admissions.fee_overview import _rows as fee_rows
+		for f in fee_rows(batch=batch):
+			fees[f.student] = f
+	for h in held:
+		h["mobile"] = mobiles.get(h.student) or ""
+		f = fees.get(h.student)
+		h["fee"] = {"pending": f.pending, "overdue_amount": f.overdue_amount, "overdue_days": f.overdue_days, "fee_hold": f.fee_hold} if f else None
 	on_hold = len(held)
 	rows = sorted(by_student.values(), key=lambda s: (s["class_pct"] if s["classes"] else s["day_pct"], s["student_name"]))
 	# per class day: share of students present (day level)
@@ -196,7 +208,12 @@ def student_tab(student, period="month"):
 		from_date = get_first_day(today)
 	to_date = to_date if period == "last" else today
 	days = frappe.get_all("Student Attendance", filters={"student": student, "date": ["between", [from_date, to_date]]},
-		fields=["date", "batch", "status", "in_time", "out_time"], order_by="date desc, batch asc")
+		fields=["name", "date", "batch", "status", "in_time", "out_time"], order_by="date desc, batch asc")
+	classes = {}
+	if days:
+		for c in frappe.get_all("Student Class Attendance", filters={"parent": ["in", [x.name for x in days]]},
+				fields=["parent", "subject", "from_time", "to_time", "status"], order_by="from_time asc"):
+			classes.setdefault(c.parent, []).append({"subject": c.subject or "", "from": _hm(c.from_time), "to": _hm(c.to_time), "status": c.status})
 	enrols = frappe.get_all("Student Batch Enrollment", filters={"student": student, "docstatus": 1},
 		fields=["batch", "status", "fee_hold"], order_by="enrollment_date desc, creation desc")
 	summary = []
@@ -206,5 +223,10 @@ def student_tab(student, period="month"):
 		absent = sum(1 for x in d if x.status in ("Absent", "Partial"))
 		summary.append({"batch": e.batch, "status": e.status, "fee_hold": cint(e.fee_hold), "days": len(d), "present": present,
 			"absent": absent, "pct": _pct(present, absent)})
-	rows = [{"date": str(x.date), "batch": x.batch, "status": x.status, "in": _hm(x.in_time), "out": _hm(x.out_time)} for x in days]
+	rows = [{"date": str(x.date), "batch": x.batch, "status": x.status, "in": _hm(x.in_time), "out": _hm(x.out_time),
+		"classes": classes.get(x.name, [])} for x in days]
+	for b in summary:
+		cl = [c for x in rows if x["batch"] == b["batch"] for c in x["classes"]]
+		b["classes"] = len(cl)
+		b["classes_present"] = sum(1 for c in cl if c["status"] in ("Present", "Late"))
 	return {"from_date": str(from_date), "to_date": str(to_date), "summary": summary, "rows": rows}
