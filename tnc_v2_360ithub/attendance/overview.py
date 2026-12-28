@@ -95,7 +95,9 @@ def batch_overview(batch, from_date, to_date):
 		s[d.status.lower()] += 1
 		s["classes"] += cint(d.classes_held)
 		s["classes_present"] += cint(d.classes_present)
+	bio = _bio_map(by_student.keys())
 	for s in by_student.values():
+		s["biometric_id"] = bio.get(s["student"]) or ""
 		s["day_pct"] = _pct(s["present"] + s["late"], s["absent"] + s["partial"])
 		s["class_pct"] = _pct(s["classes_present"], s["classes"] - s["classes_present"])
 		e = frappe.db.get_value("Student Batch Enrollment", s["enrollment"], ["status", "hold_type", "hold_on", "hold_reason", "consecutive_absences"], as_dict=True) or {}
@@ -116,8 +118,10 @@ def batch_overview(batch, from_date, to_date):
 		from tnc_v2_360ithub.admissions.fee_overview import _rows as fee_rows
 		for f in fee_rows(batch=batch):
 			fees[f.student] = f
+	hbio = _bio_map([h.student for h in held])
 	for h in held:
 		h["mobile"] = mobiles.get(h.student) or ""
+		h["biometric_id"] = hbio.get(h.student) or ""
 		f = fees.get(h.student)
 		h["fee"] = {"pending": f.pending, "overdue_amount": f.overdue_amount, "overdue_days": f.overdue_days, "fee_hold": f.fee_hold} if f else None
 	on_hold = len(held)
@@ -133,7 +137,8 @@ def batch_overview(batch, from_date, to_date):
 	one = [d for d in days if (d.note or "").startswith(("In only", "Out only"))]
 	# the student's mobile, so the office can call from the table (TNC, 3 Dec 2026)
 	mobiles = dict(frappe.get_all("Student", filters={"name": ["in", list({d.student for d in one}) or [""]]}, fields=["name", "mobile"], as_list=True))
-	single_punch = [{"name": d.name, "student": d.student, "student_name": d.student_name, "mobile": mobiles.get(d.student), "date": str(d.date), "status": d.status, "in_time": d.in_time, "out_time": d.out_time, "note": d.note}
+	sbio = _bio_map({d.student for d in one})
+	single_punch = [{"name": d.name, "student": d.student, "student_name": d.student_name, "mobile": mobiles.get(d.student), "biometric_id": sbio.get(d.student) or "", "date": str(d.date), "status": d.status, "in_time": d.in_time, "out_time": d.out_time, "note": d.note}
 		for d in one]
 	# per class day: which classes ran (one entry per subject + time), and how many came
 	day_detail = {}
@@ -175,12 +180,19 @@ def today_punches(batch, from_date=None, to_date=None):
 		order by date(punch_time) desc, coalesce(min(case when direction = 'IN' then punch_time end), max(punch_time))""",
 		{"students": students, "start": f"{start} 00:00:00", "end": f"{end} 23:59:59"}, as_dict=True)
 	mobiles = dict(frappe.get_all("Student", filters={"name": ["in", list({r.student for r in rows}) or [""]]}, fields=["name", "mobile"], as_list=True))
+	tbio = _bio_map({r.student for r in rows})
 	for r in rows:
 		r.mobile = mobiles.get(r.student)
+		r.biometric_id = tbio.get(r.student) or ""
 		r.date = str(r.date)
 		r.in_time, r.out_time = (str(r.in_time)[11:19] if r.in_time else None), (str(r.out_time)[11:19] if r.out_time else None)
 	return dict(empty, **{"in": sum(1 for r in rows if r.in_time), "out": sum(1 for r in rows if r.out_time),
 		"inside": sum(1 for r in rows if r.in_time and not r.out_time), "rows": rows})
+
+
+def _bio_map(students):
+	"""Biometric ID of each student (TNC 28 Dec 2026: shown first in every attendance list)."""
+	return dict(frappe.get_all("Student", filters={"name": ["in", list(students) or [""]]}, fields=["name", "biometric_id"], as_list=True))
 
 
 def _hm(t):

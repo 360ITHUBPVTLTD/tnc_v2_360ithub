@@ -133,7 +133,7 @@ def _rows(batch=None, counsellor=None, student=None, enrollment=None, today=None
 			e.enrollment_date, e.net_payable, so.advance_paid, so.status as so_status,
 			-- payable = ERPNext's rounded total when rounding is on (GST orders carry paise in grand_total)
 			(case when ifnull(so.disable_rounded_total, 0) = 0 and ifnull(so.rounded_total, 0) > 0 then so.rounded_total else so.grand_total end) as grand_total,
-			st.mobile, st.father_mobile_no, st.mother_mobile_no, st.guardian_mobile, st.counsellor, u.full_name as counsellor_name
+			st.mobile, st.biometric_id, st.father_mobile_no, st.mother_mobile_no, st.guardian_mobile, st.counsellor, u.full_name as counsellor_name
 		from `tabStudent Batch Enrollment` e
 		join `tabSales Order` so on so.name = e.sales_order and so.docstatus = 1
 		left join `tabStudent Batch` b on b.name = e.batch
