@@ -76,12 +76,13 @@ def devices():
 # queueing
 # ---------------------------------------------------------------------------
 
-def _queue(student, action, reason):
-	"""Log the wish and send it in the background after commit. Returns the log name, or None when off."""
+def _queue(student, action, reason, code=None):
+	"""Log the wish and send it in the background after commit. Returns the log name, or None when off.
+	`code`: the number to act on when it is not the student's current one (Remove of an old number)."""
 	s = _settings()
 	if not s.enabled:
 		return None
-	code = (frappe.db.get_value("Student", student, "biometric_id") or "").strip()
+	code = (code or frappe.db.get_value("Student", student, "biometric_id") or "").strip()
 	log = frappe.get_doc({"doctype": "eSSL Sync Log", "student": student, "employee_code": code, "action": action, "reason": reason, "status": "Pending"})
 	# testing: the list may name Biometric IDs or Student IDs; everyone else is skipped
 	allowed = not s.only or student in s.only or (code and code in s.only)
@@ -155,7 +156,12 @@ def _run(log):
 	l.attempts = cint(l.attempts) + 1
 	l.last_tried = now_datetime()
 	try:
-		if l.action == "Add":
+		if l.action == "Remove":
+			reply = _call("DeleteEmployee", EmployeeCode=l.employee_code)
+			_pause()
+			l.status = "Success" if _ok(reply) or reply == "" else "Failed"
+			l.response = reply or "removed"
+		elif l.action == "Add":
 			if not l.employee_code:
 				l.employee_code = assign_biometric_id(l.student)
 			name = frappe.db.get_value("Student", l.student, "student_name") or l.employee_code
@@ -192,6 +198,23 @@ def _run(log):
 		_queue(l.student, "Block", _("Added to the machine again while on Fee Hold."))
 		frappe.db.commit()
 		_start_sender()
+
+
+def remove_old_number(student, old):
+	"""A student's Biometric ID was changed by hand: take the old number off the machine, so it does not stay
+	there as a leftover (which skewed the numbering and left gaps, TNC 28 Dec 2026). Only when nobody else has it
+	and it never punched - a number that punched may carry a real face, so it is kept and the log says so."""
+	old = (old or "").strip()
+	if not old or not _settings().enabled:
+		return
+	if frappe.db.exists("Student", {"biometric_id": old}) or old in {str(x) for x in _staff_numbers()}:
+		return
+	if frappe.db.exists("Student Punch Log", {"biometric_id": old}):
+		log = _queue(student, "Remove", _("Old number {0} not removed: it has punches on the machine.").format(old), code=old)
+		if log:
+			frappe.db.set_value("eSSL Sync Log", log, {"status": "Skipped"})
+		return
+	_queue(student, "Remove", _("Biometric ID changed by hand: old number {0} removed from the machine.").format(old), code=old)
 
 
 def _on_offline_fee_hold(student):
@@ -279,21 +302,31 @@ def _numbers(values):
 	return {int(str(c).strip()) for c in values if str(c or "").strip().isdigit()}
 
 
-def next_biometric_id(last=None):
-	"""The next free Biometric ID: one above the highest number in use anywhere - on the eSSL server (every
-	user on the machines, students and staff), on students and on employees in the system, and the last number
-	the system gave (so a number is never handed out twice, even if a student is later deleted). Codes like
-	EMP00007 are not numbers and are left out. Raises if the eSSL server cannot be read: guessing could clash
-	with a person who is only on the machine."""
+def machine_numbers():
+	"""Every numeric user code on the eSSL server (students and staff on the machines). Raises if the server
+	cannot be read: a number must never be given without knowing who is on the machine."""
 	server = _numbers(re.split(r"[,\s]+", _call("GetEmployeeCodes", EmployeeLocation="") or ""))
 	if not server:
 		raise frappe.ValidationError(_("The eSSL server returned no users; the Biometric ID is not given now and will be tried again."))
-	system = _numbers(frappe.get_all("Student", filters={"biometric_id": ["is", "set"]}, pluck="biometric_id"))
-	staff = _numbers(frappe.get_all("Employee", filters={"attendance_device_id": ["is", "set"]}, pluck="attendance_device_id")) if frappe.db.has_column("Employee", "attendance_device_id") else set()
-	if last is None:
-		row = frappe.db.sql("select defvalue from `tabDefaultValue` where parent = '__default' and defkey = 'tnc_last_biometric_id'")
-		last = cint(row[0][0]) if row else 0
-	return str(max(server | system | staff | {cint(last), 0}) + 1)
+	return server
+
+
+def _staff_numbers():
+	return _numbers(frappe.get_all("Employee", filters={"attendance_device_id": ["is", "set"]}, pluck="attendance_device_id")) if frappe.db.has_column("Employee", "attendance_device_id") else set()
+
+
+def next_biometric_id(machine=None):
+	"""The next Biometric ID (TNC 28 Dec 2026): one above the highest number a STUDENT (or staff member) has in the
+	system, skipping any number that is already on the machine or on a student. A number left on the machine
+	no longer pushes everyone higher: it is skipped only when the count reaches it (and a number changed by hand
+	is now removed from the machine, so such leftovers do not stay). Codes like EMP00007 are not numbers."""
+	machine = machine if machine is not None else machine_numbers()
+	students = _numbers(frappe.get_all("Student", filters={"biometric_id": ["is", "set"]}, pluck="biometric_id"))
+	staff = _staff_numbers()
+	code = max(students | staff | {0}) + 1
+	while code in machine or code in students or code in staff:
+		code += 1
+	return str(code)
 
 
 def assign_biometric_id(student):
@@ -306,7 +339,7 @@ def assign_biometric_id(student):
 		return current
 	key = "tnc_last_biometric_id"
 	# the machine is read first, outside the lock (a slow eSSL server must not hold up other admissions)
-	base = int(next_biometric_id(last=0))
+	machine = machine_numbers()
 	lock = lambda: frappe.db.sql("select defvalue from `tabDefaultValue` where parent = '__default' and defkey = %s for update", key)
 	got = lock()
 	if not got:
@@ -314,11 +347,14 @@ def assign_biometric_id(student):
 			values (%s, '__default', '__default', 'system_defaults', %s, '0', now(), now(), 'Administrator', 'Administrator')""", (frappe.generate_hash(length=10), key))
 		got = lock()
 	# under the lock only locking reads, so a number another admission saved a moment ago is always seen
-	last = cint(got[0][0]) if got else 0
+	# highest number a student has + 1 (read under the lock, so a number saved a moment ago is seen), skipping
+	# numbers already on the machine, on a student or on staff
 	top = frappe.db.sql("select max(cast(biometric_id as unsigned)) from `tabStudent` where biometric_id regexp '^[0-9]+$' for update")[0][0]
-	code = str(max(base, cint(last) + 1, cint(top) + 1))
-	while frappe.db.sql("select name from `tabStudent` where biometric_id = %s for update", code):
-		code = str(int(code) + 1)
+	staff = _staff_numbers()
+	n = max(cint(top), max(staff | {0})) + 1
+	while n in machine or n in staff or frappe.db.sql("select name from `tabStudent` where biometric_id = %s for update", str(n)):
+		n += 1
+	code = str(n)
 	frappe.db.set_value("Student", student, "biometric_id", code, update_modified=False)
 	frappe.db.sql("update `tabDefaultValue` set defvalue = %s where parent = '__default' and defkey = %s", (code, key))
 	frappe.get_doc("Student", student).add_comment("Info", _("Biometric ID {0} given by the system for the attendance machine. Enrol the face / finger at the machine under this number.").format(code))

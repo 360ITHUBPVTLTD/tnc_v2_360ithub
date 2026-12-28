@@ -14,23 +14,28 @@ class Student(Document):
 		"""One Biometric ID = one person on the attendance machine: a number already on another student is refused."""
 		code = (self.biometric_id or "").strip()
 		self.biometric_id = code or None
+		before = self.get_doc_before_save()
+		old = ((before.biometric_id or "") if before else "").strip()
+		if before and old != code:
+			# changed or cleared by hand: the new number goes on the machine, the old one comes off it
+			self.flags.biometric_changed = True
+			self.flags.biometric_old = old
 		if not code:
 			return
 		other = frappe.db.get_value("Student", {"biometric_id": code, "name": ["!=", self.name or ""]}, ["name", "student_name"], as_dict=True)
 		if other:
 			frappe.throw(_("Biometric ID {0} already belongs to {1} ({2}). One number can belong to one student only.").format(
 				code, other.student_name, frappe.utils.get_link_to_form("Student", other.name)), title=_("Biometric ID in use"))
-		# changed by hand on a student in a running offline batch: put the new number on the machine too
-		before = self.get_doc_before_save()
-		if before and (before.biometric_id or "") != code:
-			self.flags.biometric_changed = True
 
 	def sync_biometric_to_machine(self):
-		if self.flags.biometric_changed and self.biometric_id:
-			from tnc_v2_360ithub import essl
-			if any(essl.is_offline(b) for b in frappe.get_all("Student Batch Enrollment",
-				filters={"student": self.name, "docstatus": 1, "status": ["in", ["Active", "On Hold"]]}, pluck="batch")):
-				essl._queue(self.name, "Add", _("Biometric ID changed by hand to {0}.").format(self.biometric_id))
+		if not self.flags.biometric_changed:
+			return
+		from tnc_v2_360ithub import essl
+		if self.biometric_id and any(essl.is_offline(b) for b in frappe.get_all("Student Batch Enrollment",
+			filters={"student": self.name, "docstatus": 1, "status": ["in", ["Active", "On Hold"]]}, pluck="batch")):
+			essl._queue(self.name, "Add", _("Biometric ID changed by hand to {0}.").format(self.biometric_id))
+		if self.flags.biometric_old:
+			essl.remove_old_number(self.name, self.flags.biometric_old)
 
 	def guard_hold_mirror(self):
 		# Student.status mirrors the enrolments. A hold is released on the enrolment (with remarks),
