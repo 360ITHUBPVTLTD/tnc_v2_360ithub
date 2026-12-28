@@ -70,11 +70,18 @@ def class_windows(batch, date):
 		where a.batch = %(batch)s and ts.date = %(date)s and ts.docstatus < 2
 		order by a.from_time is null, a.from_time, a.idx""", {"batch": batch, "date": getdate(date)}, as_dict=True)
 	from tnc_v2_360ithub.tnc_v2.doctype.teachers_timesheet.teachers_timesheet import _clean_time
+	out = []
 	for r in rows:
 		r.from_time, r.to_time = _clean_time(r.from_time), _clean_time(r.to_time)
 		if r.from_time is not None and r.to_time is not None and r.to_time <= r.from_time:
 			r.from_time = r.to_time = None
-	return rows
+		# the same class filed more than once (one teacher saving it on 5 timesheets, or a second teacher filing
+		# it too) is ONE class: same subject at an overlapping time on the same batch and date is dropped
+		if r.from_time is not None and any(k.from_time is not None and (k.subject or "") == (r.subject or "")
+				and r.from_time < k.to_time and k.from_time < r.to_time for k in out):
+			continue
+		out.append(r)
+	return out
 
 
 def batches_with_class(date):
@@ -418,6 +425,9 @@ def on_punch(doc, method=None):
 		relabel_day(doc.student, date)
 	from tnc_v2_360ithub.admissions.fee_overview import on_held_punch
 	on_held_punch(doc.student, date)  # Fee Hold: front desk alert, whether or not a class is on today
+	# Fee Hold: the machine accepted the face although the student is blocked, so the block is sent again
+	from tnc_v2_360ithub.essl import reblock_after_punch
+	reblock_after_punch(doc.student, doc.punch_time, doc.device_id)
 	for b in batches_with_class(date):
 		if is_online(b) and not meet_ready(b, date):
 			continue
@@ -503,6 +513,11 @@ def update_hold(enrolment, upto, notify=True):
 	if n != cint(e.consecutive_absences):
 		e.db_set("consecutive_absences", n, update_modified=False)
 	threshold = _settings().hold_after
+	if n >= threshold and e.status == "Active" and not _machine_can_see(e):
+		# an offline student the attendance machine cannot recognise (no Biometric ID, or never a punch under
+		# it): the absences may only mean the punches are not reaching us. No hold, no parent message; the
+		# student shows on the Student page as "No Biometric ID" / "no punch yet" so the number gets fixed.
+		return n
 	if n >= threshold and e.status == "Active":
 		e.db_set({"status": "On Hold", "hold_type": "Attendance", "hold_on": getdate(upto),
 			"hold_reason": (_("Absent for {0} consecutive {1}, last on {2}.")).format(n, (_("day") if n == 1 else _("days")) if _settings().count_by == "Days" else (_("class") if n == 1 else _("classes")), frappe.format_value(getdate(upto), {"fieldtype": "Date"}))})
@@ -512,6 +527,21 @@ def update_hold(enrolment, upto, notify=True):
 		if notify:
 			notify_parent_hold(e, n)
 	return n
+
+
+def _machine_can_see(e):
+	"""True when absences of this enrolment can be trusted: the attendance source has seen this student at least
+	once. Online: Google Meet has matched them to a meeting at least once (a student whose Meet email is not
+	matched, or who watches another way, shows as absent every day although nothing is known: TNC 28 Dec 2026,
+	603 of 608 High Yield holds). Offline: a Biometric ID from which at least one machine punch has come."""
+	b = frappe.db.get_value("Student Batch", e.batch, ["mode", "meet_link"], as_dict=True) or {}
+	if is_online(b):
+		return bool(frappe.db.sql("""select 1 from `tabStudent Punch Log` where student = %s
+			and ifnull(device_id, '') like 'MEET:%%' limit 1""", e.student))
+	if not (frappe.db.get_value("Student", e.student, "biometric_id") or "").strip():
+		return False
+	return bool(frappe.db.sql("""select 1 from `tabStudent Punch Log` where student = %s
+		and ifnull(device_id, '') not like 'MEET:%%' and ifnull(device_id, '') != 'MANUAL' limit 1""", e.student))
 
 
 def sync_student_status(student):
@@ -553,6 +583,8 @@ def notify_parent_absent(enrolment, batch, date):
 	# the client wants parents told when a hold starts, not every absent day (16 Oct); daily is a separate switch
 	if not (_settings().parent_whatsapp and _settings().parent_daily):
 		return
+	if not _machine_can_see(frappe._dict(batch=batch.name, student=enrolment.student)):
+		return  # the attendance source has never seen this student: "absent" is not known, so no message
 	text = "\n".join([
 		_parent_salutation(),
 		"",

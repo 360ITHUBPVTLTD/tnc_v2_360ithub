@@ -327,6 +327,9 @@ scheduler_events = {
 override_whitelisted_methods = {
 	# Mobile app saves its push token with frappe.client.set_value on Employee; see hr/mobile.py.
 	"frappe.client.set_value": "tnc_v2_360ithub.hr.mobile.set_value",
+	# Director Dashboard workspace: only the users chosen in TNC Settings see it (no role)
+	"frappe.desk.desktop.get_workspace_sidebar_items": "tnc_v2_360ithub.admissions.director_dashboard.get_workspace_sidebar_items",
+	"frappe.desk.desktop.get_desktop_page": "tnc_v2_360ithub.admissions.director_dashboard.get_desktop_page",
 }
 #
 # each overriding function accepts a `data` argument;

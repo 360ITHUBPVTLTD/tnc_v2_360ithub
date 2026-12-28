@@ -20,6 +20,17 @@ class Student(Document):
 		if other:
 			frappe.throw(_("Biometric ID {0} already belongs to {1} ({2}). One number can belong to one student only.").format(
 				code, other.student_name, frappe.utils.get_link_to_form("Student", other.name)), title=_("Biometric ID in use"))
+		# changed by hand on a student in a running offline batch: put the new number on the machine too
+		before = self.get_doc_before_save()
+		if before and (before.biometric_id or "") != code:
+			self.flags.biometric_changed = True
+
+	def sync_biometric_to_machine(self):
+		if self.flags.biometric_changed and self.biometric_id:
+			from tnc_v2_360ithub import essl
+			if any(essl.is_offline(b) for b in frappe.get_all("Student Batch Enrollment",
+				filters={"student": self.name, "docstatus": 1, "status": ["in", ["Active", "On Hold"]]}, pluck="batch")):
+				essl._queue(self.name, "Add", _("Biometric ID changed by hand to {0}.").format(self.biometric_id))
 
 	def guard_hold_mirror(self):
 		# Student.status mirrors the enrolments. A hold is released on the enrolment (with remarks),
@@ -84,6 +95,7 @@ class Student(Document):
 		self.ensure_customer()
 
 	def on_update(self):
+		self.sync_biometric_to_machine()
 		if self.customer and frappe.db.exists("Customer", self.customer):
 			frappe.db.set_value("Customer", self.customer, {"customer_name": self.student_name, "mobile_no": self.mobile, "email_id": self.email,
 				"disabled": 1 if self.status == "Discontinued" else 0}, update_modified=False)

@@ -134,15 +134,21 @@ frappe.ui.form.on("Student", {
 			const btn = (k, l) => `<button class="btn btn-xs ${k === period ? "btn-primary" : "btn-default"}" data-period="${k}">${l}</button>`;
 			const sum = (d.summary || []).map((b) => `<div style="padding:6px 0;border-bottom:1px solid var(--border-color)">
 				<b>${esc(b.batch)}</b>${b.fee_hold ? ` <span class="indicator-pill red">${__("Fee Hold")}</span>` : ""} :
-				${b.days ? `${b.days} ${__("class days")} · <span style="color:var(--green-600)">${b.present} ${__("present")}</span> · <span style="color:var(--red-600)">${b.absent} ${__("absent")}</span> · <b>${b.pct}%</b>` : `<span class="text-muted">${__("no classes in this period")}</span>`}
+				${b.days ? `${b.days} ${__("class days")} · <span style="color:var(--green-600)">${b.present} ${__("present")}</span> · <span style="color:var(--red-600)">${b.absent} ${__("absent")}</span> · <b>${b.pct}%</b>${b.classes ? ` · ${__("classes attended")} <b>${b.classes_present}/${b.classes}</b>` : ""}` : `<span class="text-muted">${__("no classes in this period")}</span>`}
 				<a class="small" style="float:right" data-open="${esc(b.batch)}">${__("Open in Attendance Overview")} →</a></div>`).join("");
-			const rows = (d.rows || []).map((x) => `<tr><td>${dt(x.date)}</td><td>${esc(x.batch)}</td><td><span class="indicator-pill ${COL[x.status] || "gray"}">${esc(x.status)}</span></td><td>${esc(x.in || "–")}</td><td>${esc(x.out || "–")}</td></tr>`).join("");
+			const CCOL = { Present: "var(--green-600)", Late: "var(--orange-600)", Partial: "var(--yellow-700,#a16207)", Absent: "var(--red-600)", Leave: "var(--blue-600)" };
+			// one line per class of the day: subject, time, and whether the student was in for it
+			const cls = (x) => (x.classes || []).length
+				? `<b>${x.classes.filter((c) => ["Present", "Late"].includes(c.status)).length}/${x.classes.length}</b>` + x.classes.map((c) =>
+					`<div class="small" style="white-space:nowrap"><span style="color:${CCOL[c.status] || "inherit"}">●</span> ${esc(c.subject || __("Class"))} <span class="text-muted">${esc(c.from || "")}–${esc(c.to || "")}</span></div>`).join("")
+				: `<span class="text-muted">–</span>`;
+			const rows = (d.rows || []).map((x) => `<tr><td style="white-space:nowrap">${dt(x.date)}</td><td>${esc(x.batch)}</td><td><span class="indicator-pill ${COL[x.status] || "gray"}">${esc(x.status)}</span></td><td>${esc(x.in || "–")}</td><td>${esc(x.out || "–")}</td><td>${cls(x)}</td></tr>`).join("");
 			$w.html(`<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
 				<div class="text-muted small">${dt(d.from_date)} → ${dt(d.to_date)}</div>
 				<div style="display:flex;gap:6px">${btn("month", __("This month"))}${btn("last", __("Last month"))}${btn("all", __("All time"))}</div></div>
 				${sum || `<div class="text-muted">${__("The student is not enrolled in any batch yet.")}</div>`}
 				${rows ? `<div style="max-height:420px;overflow:auto;margin-top:12px;border:1px solid var(--border-color);border-radius:8px">
-					<table class="table table-sm" style="margin:0"><thead style="position:sticky;top:0;background:var(--card-bg)"><tr><th>${__("Date")}</th><th>${__("Batch")}</th><th>${__("Status")}</th><th>${__("In")}</th><th>${__("Out")}</th></tr></thead>
+					<table class="table table-sm" style="margin:0"><thead style="position:sticky;top:0;background:var(--card-bg)"><tr><th>${__("Date")}</th><th>${__("Batch")}</th><th>${__("Status")}</th><th>${__("In")}</th><th>${__("Out")}</th><th>${__("Classes attended")}</th></tr></thead>
 					<tbody>${rows}</tbody></table></div>`
 				: (sum ? `<div class="text-muted" style="margin-top:12px">${__("No attendance in this period.")}</div>` : "")}`);
 			$w.find("[data-period]").on("click", (e) => frm.events.render_attendance(frm, $(e.currentTarget).attr("data-period")));

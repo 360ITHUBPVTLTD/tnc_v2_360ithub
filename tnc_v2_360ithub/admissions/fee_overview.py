@@ -379,6 +379,12 @@ def hold_check(today=None):
 			out[what] += 1
 	if not frappe.flags.in_test:
 		frappe.db.commit()
+	# the machine does not report back whether it applied a block: every check sends the blocks (and fresh
+	# unblocks) again, one by one, so a lost command is corrected the same day
+	from tnc_v2_360ithub.essl import resync_holds
+	resync_holds()
+	if not frappe.flags.in_test:
+		frappe.db.commit()
 	return out
 
 

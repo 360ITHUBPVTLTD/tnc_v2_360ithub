@@ -54,7 +54,7 @@ def get_student_overview(student):
 	doc = frappe.get_doc("Student", student)
 	doc.check_permission("read")
 	enrollments = frappe.get_all("Student Batch Enrollment", filters={"student": student, "docstatus": 1},
-		fields=["name", "batch", "course_name", "status", "standard_fee", "discount_amount", "demo_fee_adjusted", "net_payable", "gst_applicable", "sales_order", "enrollment_date", "fees_outside_system", "valid_till"], order_by="enrollment_date desc, creation desc")
+		fields=["name", "batch", "course_name", "status", "standard_fee", "discount_amount", "demo_fee_adjusted", "net_payable", "gst_applicable", "sales_order", "enrollment_date", "fees_outside_system", "valid_till", "fee_hold", "fee_hold_on"], order_by="enrollment_date desc, creation desc")
 	shifted_to = {r.previous_enrollment: r.batch for r in frappe.get_all("Student Batch Enrollment",
 		filters={"student": student, "docstatus": 1, "enrollment_type": "Batch Change", "previous_enrollment": ["is", "set"]}, fields=["previous_enrollment", "batch"], order_by="creation asc")}
 	total_fee = paid_total = pending_total = 0
@@ -97,6 +97,7 @@ def get_student_overview(student):
 		<div class="tnc-row">
 		  <div class="tnc-col tnc-col-batch">
 		    <div class="tnc-card-head"><b>{e(en.batch)}</b> {_badge(en.status, kind)}</div>
+		    {('<div style="margin:4px 0;white-space:nowrap">' + _badge(_("Fee Hold since {0}").format(formatdate(en.fee_hold_on)), "red") + '</div>') if en.get("fee_hold") and en.status in ("Active", "On Hold") else ""}
 		    <div class="text-muted small">{e(en.course_name or '')}</div>
 		    <div class="text-muted small">{_('enrolled')} {e(formatdate(en.enrollment_date))}{' · GST' if en.gst_applicable else ''}</div>
 		    {('<div class="small ' + ('text-danger' if getdate(en.valid_till) < getdate(nowdate()) else 'text-muted') + '">' + _('valid till') + ' ' + e(formatdate(en.valid_till)) + '</div>') if en.valid_till and en.status in ('Active', 'On Hold') else ''}
@@ -169,7 +170,7 @@ def get_student_overview(student):
 	html = STYLE + f"""
 	<div class="tnc-ov">
 	  <div class="tnc-head">{photo}
-	    <div><div style="font-size:16px;font-weight:600">{e(doc.student_name)} {_badge(doc.status, status_kind)}</div>
+	    <div><div style="font-size:16px;font-weight:600">{e(doc.student_name)} {_badge(doc.status, status_kind)}{(" " + _badge(_("Fee Hold"), "red")) if any(en.get("fee_hold") and en.status in ("Active", "On Hold") for en in enrollments) else ""}</div>
 	      <div class="text-muted">{e(doc.mobile or '')}{' · ' + e(doc.email) if doc.email else ''}{' · ' + _('counsellor') + ' ' + e(doc.counsellor) if doc.counsellor else ''}</div>
 	      <div class="text-muted small">{(e(doc.course_interested) + ' · ') if doc.course_interested else ''}{len(enrollments)} {_('enrolment(s)')} · {missing} {_('document(s) missing')}</div></div>
 	    <div class="tnc-stats">

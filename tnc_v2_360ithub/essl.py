@@ -19,13 +19,18 @@ from frappe.utils import cint, now_datetime
 
 NS = "http://tempuri.org/"
 MAX_ATTEMPTS = 5
+RESEND_BLOCK = "Fee Hold: daily re-send of the block."
+RESEND_UNBLOCK = "Fee Hold released: unblock sent again."
 
 
 def _settings():
 	s = frappe.get_cached_doc("TNC Settings")
 	return frappe._dict(enabled=cint(s.get("essl_enabled")), url=(s.get("essl_url") or "").strip(), user=(s.get("essl_username") or "").strip(),
 		password=s.get_password("essl_password", raise_exception=False) if s.get("essl_password") else "",
-		location=(s.get("essl_location") or "").strip(), only={c.strip() for c in re.split(r"[,\s]+", s.get("essl_only_codes") or "") if c.strip()})
+		location=(s.get("essl_location") or "").strip(), only={c.strip() for c in re.split(r"[,\s]+", s.get("essl_only_codes") or "") if c.strip()},
+		# seconds between two commands to the machine (TNC 28 Dec 2026: 9 blocks sent in the same second were not
+		# applied by the face machine, one block alone was); empty = 5
+		gap=max(0, cint(s.get("essl_command_gap"))) if s.get("essl_command_gap") not in (None, "") else 5)
 
 
 def _call(op, **params):
@@ -99,12 +104,51 @@ def _queue(student, action, reason):
 		log.status = "Skipped"; log.response = _("The student has no Biometric ID. Fill it on the student, then add them again.")
 	log.insert(ignore_permissions=True)
 	if log.status == "Pending" and not frappe.flags.essl_now:
-		frappe.enqueue("tnc_v2_360ithub.essl.run", queue="short", log=log.name, enqueue_after_commit=True)
+		_start_sender()
 	return log.name
+
+
+def _start_sender():
+	"""One background sender for all pending eSSL calls: they go out one by one, never in a burst."""
+	frappe.enqueue("tnc_v2_360ithub.essl.send_pending", queue="long", job_id="tnc_essl_sender", deduplicate=True,
+		enqueue_after_commit=True, timeout=1800)
+
+
+def send_pending():
+	"""Send every pending eSSL call, oldest first, one at a time (run() waits the gap after each machine command).
+	Calls logged while this runs are picked up too, so nothing waits for the half-hourly retry."""
+	done = set()
+	for _i in range(500):
+		name = frappe.db.get_value("eSSL Sync Log", {"status": "Pending", "attempts": ["<", MAX_ATTEMPTS],
+			"name": ["not in", list(done) or [""]]}, "name", order_by="creation asc")
+		if not name:
+			break
+		done.add(name)
+		run(name)
 
 
 def run(log):
 	"""Send one logged action to the eSSL server (background job and retries)."""
+	# one machine command at a time from the whole site (several workers may run calls): a burst of commands
+	# in the same second is what the face machine did not apply
+	if not frappe.db.sql("select get_lock('tnc_essl_device', 600)")[0][0]:
+		return  # another call is still busy after 10 minutes: the retry job sends this one
+	try:
+		# after waiting for the lock, read fresh data: the call may have been sent meanwhile by another worker
+		frappe.db.commit()
+		_run(log)
+	finally:
+		frappe.db.sql("select release_lock('tnc_essl_device')")
+
+
+def _pause():
+	import time
+	gap = _settings().gap
+	if gap:
+		time.sleep(gap)
+
+
+def _run(log):
 	l = frappe.get_doc("eSSL Sync Log", log)
 	if l.status == "Success" or not _settings().enabled:
 		return
@@ -117,8 +161,12 @@ def run(log):
 			name = frappe.db.get_value("Student", l.student, "student_name") or l.employee_code
 			reply = _call("UpdateEmployee", EmployeeCode=l.employee_code, EmployeeName=name[:40], EmployeeLocation=_settings().location,
 				EmployeeRole="Normal User", EmployeeVerificationType="0")
+			_pause()
 			l.status = "Success" if _ok(reply) else "Failed"
 			l.response = reply
+			if l.status == "Success" and l.student and _on_offline_fee_hold(l.student):
+				# sending the user again can make the machine accept them: a student on Fee Hold is blocked again
+				frappe.flags.essl_after_add = True
 		else:
 			block = l.action == "Block"
 			replies, good = [], True
@@ -127,6 +175,7 @@ def run(log):
 				raise frappe.ValidationError(_("No machines found for location {0} on the eSSL server.").format(_settings().location))
 			for d in machines:
 				reply = _call("DeviceCommand_BlockUnBlockUser", DeviceSerialNumber=d.serial, EmployeeCode=l.employee_code, BlockUser="1" if block else "0")
+				_pause()
 				# the server answers a device command with an empty result once it has queued it for the machine
 				replies.append(f"{d.name} ({d.serial}): {reply or 'command queued'}")
 				good = good and (reply == "" or _ok(reply))
@@ -139,6 +188,61 @@ def run(log):
 	l.flags.ignore_permissions = True
 	l.save()
 	frappe.db.commit()
+	if frappe.flags.pop("essl_after_add", None):
+		_queue(l.student, "Block", _("Added to the machine again while on Fee Hold."))
+		frappe.db.commit()
+		_start_sender()
+
+
+def _on_offline_fee_hold(student):
+	return any(is_offline(b) for b in frappe.get_all("Student Batch Enrollment", filters={"student": student, "docstatus": 1,
+		"fee_hold": 1, "status": ["in", ["Active", "On Hold"]]}, pluck="batch"))
+
+
+def reblock_after_punch(student, punch_time, device_id=None):
+	"""A student on Fee Hold punched at the machine, so the block did not hold: send it again (at most once in
+	30 minutes per student, so the machine has time to collect it) and say so on the log."""
+	if not _settings().enabled or not student or not _on_offline_fee_hold(student):
+		return
+	dev = str(device_id or "").upper()
+	if dev == "MANUAL" or dev.startswith("MEET:"):
+		return
+	from frappe.utils import add_to_date, get_datetime
+	# only a punch AFTER the last block shows the block did not hold (old punches arriving late through a sync do not)
+	last = frappe.db.get_value("eSSL Sync Log", {"student": student, "action": "Block", "status": "Success"}, "modified", order_by="modified desc")
+	if last and get_datetime(punch_time) <= get_datetime(last):
+		return
+	recent = frappe.db.exists("eSSL Sync Log", {"student": student, "action": "Block",
+		"creation": [">", add_to_date(now_datetime(), minutes=-30)]})
+	if recent:
+		return
+	_queue(student, "Block", _("Punched at {0} while on Fee Hold: block sent again.").format(frappe.format_value(get_datetime(punch_time), {"fieldtype": "Datetime"})))
+
+
+def resync_holds():
+	"""After every Fee Hold check (04:00, 16:00): send the block again to every offline student on Fee Hold, and
+	the unblock again to anyone released since yesterday, one by one. If the machine lost a command (or a user
+	was sent to it again), it is corrected within hours instead of never."""
+	s = _settings()
+	if not s.enabled:
+		return
+	from frappe.utils import add_days, nowdate
+
+	def sendable(st):
+		# no Biometric ID, or outside the test list: nothing can be sent, so no log twice a day
+		code = (frappe.db.get_value("Student", st, "biometric_id") or "").strip()
+		return bool(code) and (not s.only or st in s.only or code in s.only)
+	held = sorted({e.student for e in frappe.get_all("Student Batch Enrollment", filters={"docstatus": 1, "fee_hold": 1,
+		"status": ["in", ["Active", "On Hold"]]}, fields=["student", "batch"]) if is_offline(e.batch)})
+	for st in held:
+		if sendable(st):
+			_queue(st, "Block", _(RESEND_BLOCK))
+	# the real releases of the last day only: a re-sent unblock is not a new release (else it would repeat for ever)
+	released = frappe.db.sql_list("""select distinct student from `tabeSSL Sync Log` where action = 'Unblock' and status = 'Success'
+		and creation >= %s and ifnull(reason, '') != %s""", (add_days(nowdate(), -1), _(RESEND_UNBLOCK)))
+	for st in released:
+		if st and st not in held and sendable(st):
+			_queue(st, "Unblock", _(RESEND_UNBLOCK))
 
 
 @frappe.whitelist()

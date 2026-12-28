@@ -28,6 +28,7 @@ class TeachersTimesheet(Document):
         self.validate_single_activity()
         self.validate_unique_activities()
         self.validate_enabled_activities()
+        self.block_duplicate_class()
         self.resolve_chapters()
 
     def on_trash(self):
@@ -173,6 +174,26 @@ class TeachersTimesheet(Document):
         activity_names = [activity.activity_name for activity in self.activity_type]
         if len(activity_names) != len(set(activity_names)):
             frappe.throw(_("Duplicate Activity Names are not allowed in the Timesheet."))
+
+    def block_duplicate_class(self):
+        """The same class filed twice: a teacher's class for this batch on this date that overlaps a class
+        already on another timesheet of the same teacher (a double Save, or the same class typed again).
+        A class counts for attendance and pay once, so the second timesheet is refused."""
+        if not (self.teacher_id and self.date):
+            return
+        for row in self.activity_type:
+            if not (row.batch and row.from_time and row.to_time):
+                continue
+            clash = frappe.db.sql("""select ts.name, a.from_time, a.to_time, a.subject from `tabActivities` a
+                join `tabTeachers Timesheet` ts on ts.name = a.parent
+                where ts.teacher_id = %(t)s and ts.date = %(d)s and ts.docstatus < 2 and ts.name != %(me)s
+                and a.batch = %(b)s and a.from_time < %(to)s and a.to_time > %(fr)s limit 1""",
+                {"t": self.teacher_id, "d": self.date, "me": self.name or "", "b": row.batch, "fr": row.from_time, "to": row.to_time}, as_dict=True)
+            if clash:
+                c = clash[0]
+                frappe.throw(_("This class is already filed on timesheet {0} ({1}, {2} – {3}) for {4} on this date. A class can be filed only once; open that timesheet to change it.").format(
+                    frappe.utils.get_link_to_form("Teachers Timesheet", c.name), c.subject or "", frappe.utils.format_time(c.from_time, "HH:mm"), frappe.utils.format_time(c.to_time, "HH:mm"), row.batch),
+                    title=_("Class already filed"))
 
     def validate_enabled_activities(self):
         """A switched-off activity cannot be picked on a new line (the app may still offer it until
