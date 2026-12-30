@@ -24,6 +24,7 @@
   "date_of_birth",
   "category",
   "biometric_id",
+  "old_registration_no",
   "cb_p1",
   "student_photo",
   "batch_interested",
@@ -163,6 +164,14 @@
    "label": "Biometric ID",
    "unique": 1,
    "description": "The number enrolled for this student on the attendance machine. Punches with this number are recorded against the student."
+  },
+  {
+   "fieldname": "old_registration_no",
+   "fieldtype": "Data",
+   "label": "Old Registration No.",
+   "read_only": 1,
+   "in_standard_filter": 1,
+   "description": "The student's earlier register number, when they rejoined under a new Biometric ID. Kept for search; it is not on the attendance machine."
   },
   {
    "fieldname": "cb_p1",
@@ -480,7 +489,7 @@
  "is_submittable": 0,
  "istable": 0,
  "links": [],
- "modified": "2026-09-18 14:48:17.629224",
+ "modified": "2026-12-29 16:00:00.000000",
  "modified_by": "Administrator",
  "module": "TNC v2",
  "name": "Student",

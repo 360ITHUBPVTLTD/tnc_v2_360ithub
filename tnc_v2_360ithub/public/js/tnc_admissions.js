@@ -99,3 +99,45 @@ window.tnc_link_button = function (frm, o) {
 	}, o.group);
 	if (o.state) tnc_style($btn, o.state, o.title);
 };
+
+// ---------------------------------------------------------------------------
+// Click a column heading to sort (TNC 28 Dec 2026): every table on Attendance Overview, Fee Overview and
+// Enquiry Overview, and in their pop-ups. Numbers, money (₹ 1,500), percentages, dates (dd-mm-yyyy) and times
+// (8:02 AM) sort by value; empty cells ("—") always go last. Total rows and group headings stay where they are;
+// tables that group a student over several rows (rowspan) are left as they are.
+// ---------------------------------------------------------------------------
+(function () {
+	const SCOPE = ".att-ov table, .att-pop, .fee-ov table, .fee-pop, .enq-ov table";
+	const key = (td) => {
+		const t = (td ? td.textContent : "").replace(/\s+/g, " ").trim();
+		if (!t || t === "—" || t === "-" || t === "–") return null;
+		let m = t.match(/^(\d{1,2})-(\d{1,2})-(\d{4})/);
+		if (m) return [0, Number(m[3]) * 10000 + Number(m[2]) * 100 + Number(m[1])];
+		m = t.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?/i);
+		if (m) { const h = m[3] ? (Number(m[1]) % 12) + (m[3].toUpperCase() === "PM" ? 12 : 0) : Number(m[1]); return [0, h * 60 + Number(m[2])]; }
+		m = t.replace(/[₹,%\s]/g, "").match(/^-?\d+(\.\d+)?/);
+		if (m) return [0, parseFloat(m[0])];
+		return [1, t.toLowerCase()];
+	};
+	$(document).off("click.tncsort").on("click.tncsort", "th", function (e) {
+		const $th = $(this), $table = $th.closest("table");
+		if (!$table.is(SCOPE) || $table.is(".enq-pop") || $th.is("[data-sort]")) return;   // Enquiry pop-ups sort on their own
+		const $tbody = $table.children("tbody").first();
+		if (!$tbody.length || $tbody.find("td[rowspan], tr.grp").length) return;
+		const col = $th.index();
+		const dir = $th.attr("data-tncdir") === "asc" ? "desc" : "asc";
+		$table.find("th").removeAttr("data-tncdir").find(".tnc-dir").remove();
+		$th.attr("data-tncdir", dir).append(`<span class="tnc-dir" style="font-size:10px;margin-left:4px;color:#2563eb">${dir === "asc" ? "▲" : "▼"}</span>`);
+		const rows = $tbody.children("tr").get();
+		const fixed = rows.filter(tr => $(tr).hasClass("sum") || $(tr).children("td[colspan]").length);
+		const data = rows.filter(tr => !fixed.includes(tr)).map(tr => ({ tr, k: key(tr.children[col]) }));
+		data.sort((a, b) => {
+			if (!a.k || !b.k) return a.k ? -1 : b.k ? 1 : 0;   // empty always last
+			if (a.k[0] !== b.k[0]) return a.k[0] - b.k[0];       // numbers before text
+			const r = a.k[1] < b.k[1] ? -1 : a.k[1] > b.k[1] ? 1 : 0;
+			return dir === "asc" ? r : -r;
+		});
+		$tbody.append(data.map(x => x.tr)).append(fixed);
+	});
+	$("<style>.att-ov th, .att-pop th, .fee-ov th, .fee-pop th, .enq-ov th { cursor: pointer; user-select: none; } .att-ov th:hover, .att-pop th:hover, .fee-ov th:hover, .fee-pop th:hover, .enq-ov th:hover { background: #cbd5e1 !important; }</style>").appendTo("head");
+})();
