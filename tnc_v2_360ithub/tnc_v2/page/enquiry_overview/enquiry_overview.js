@@ -134,7 +134,7 @@ frappe.pages["enquiry-overview"].on_page_load = function (wrapper) {
 		const view = { chip: "", q: "", sort: null, dir: 1 };
 		const shown = () => {
 			if (!data) return null;
-			let out = data.filter(x => (!view.chip || x.status === view.chip) && (!view.q || [x.student_name, x.biometric_id, x.mobile, x.counsellor_name, x.batch_name, x.status, x.last_followup_notes, x.next_followup_notes, x.source].join(" ").toLowerCase().includes(view.q)));
+			let out = data.filter(x => (!view.chip || x.status === view.chip) && (!view.q || [x.student_name, x.biometric_id, x.old_registration_no, x.mobile, x.counsellor_name, x.batch_name, x.status, x.last_followup_notes, x.next_followup_notes, x.source].join(" ").toLowerCase().includes(view.q)));
 			if (view.sort) {
 				const [k, t] = view.sort, v = (x) => t === "n" ? cint(x[k]) : t === "d" ? (x[k] || "") : (x[k] || "").toString().toLowerCase();
 				out = out.slice().sort((a, b) => (v(a) > v(b) ? 1 : v(a) < v(b) ? -1 : 0) * view.dir);
@@ -164,7 +164,7 @@ frappe.pages["enquiry-overview"].on_page_load = function (wrapper) {
 			// skipped Biometric IDs (TNC 25 Dec): between the lowest and highest number in this list, every number that
 			// no student (any batch) and no staff member has. Newest gaps first, as those are the ones to chase.
 			const nums = data.map(x => x.biometric_num).filter(Boolean);
-			if (nums.length > 1) {
+			if (nums.length > 1 && title === __("Converted to admission")) {   // only on the Converted list (TNC 29 Dec)
 				const taken = new Set((state.last && state.last.bio_taken) || []), lo = Math.min(...nums), hi = Math.max(...nums), gaps = [];
 				for (let n = hi - 1; n > lo; n--) if (!taken.has(n)) gaps.push(n);
 				// skipped numbers in blocks of 100, newest block first: each block says how many are missing;
@@ -213,7 +213,7 @@ frappe.pages["enquiry-overview"].on_page_load = function (wrapper) {
 			return h + rowOf(r);
 		});
 	};
-	const popRow = (r) => `<tr class="${r.group}"><td class="nw">${r.biometric_id ? `<b style="font-size:15px">${esc(r.biometric_id)}</b>` : (r.status === "Converted" ? `<span style="color:#dc2626">${__("none")}</span>` : "")}</td><td>${enqLink(r)}</td><td>${esc(r.batch_name || "")}</td><td>${pill(r.status)}</td><td class="nw">${esc(r.counsellor_name)}</td><td class="nw"><a href="/app/student-follow-up?reference_name=${encodeURIComponent(r.name)}&status=Closed">${r.followups_done} ${__("done")}</a>${r.followups_open ? ` · <a href="${r.next_followup ? `/app/student-follow-up/${esc(r.next_followup)}` : `/app/student-follow-up?reference_name=${encodeURIComponent(r.name)}&status=Open`}">${r.followups_open} ${__("open")}</a>` : ""}</td><td>${nextCell(r)}</td><td class="notes">${esc(r.last_followup_notes || "")}</td><td>${callBtn(r)}</td></tr>`;
+	const popRow = (r) => `<tr class="${r.group}"><td class="nw">${r.biometric_id ? `<b style="font-size:15px">${esc(r.biometric_id)}</b>${r.old_registration_no ? `<br><small class="text-muted">${__("old {0}", [esc(r.old_registration_no)])}</small>` : ""}` : (r.status === "Converted" ? `<span style="color:#dc2626">${__("none")}</span>` : "")}</td><td>${enqLink(r)}</td><td>${esc(r.batch_name || "")}</td><td>${pill(r.status)}</td><td class="nw">${esc(r.counsellor_name)}</td><td class="nw"><a href="/app/student-follow-up?reference_name=${encodeURIComponent(r.name)}&status=Closed">${r.followups_done} ${__("done")}</a>${r.followups_open ? ` · <a href="${r.next_followup ? `/app/student-follow-up/${esc(r.next_followup)}` : `/app/student-follow-up?reference_name=${encodeURIComponent(r.name)}&status=Open`}">${r.followups_open} ${__("open")}</a>` : ""}</td><td>${nextCell(r)}</td><td class="notes">${esc(r.last_followup_notes || "")}</td><td>${callBtn(r)}</td></tr>`;
 	const popRows = (rows) => grouped(rows, POP_HEAD.length, popRow);
 	const POP_HEAD = [__("Biometric ID"), __("Enquiry"), __("Batch"), __("Status"), __("Counsellor"), __("Follow-ups"), __("Next follow-up"), __("Last call"), ""];
 	const nextCell = (r) => `${dueCell(r)}${r.next_followup_notes && OPEN.includes(r.status) ? `<br><small class="notes">${esc(r.next_followup_notes.slice(0, 80))}${r.next_followup_notes.length > 80 ? "…" : ""}</small>` : ""}`;

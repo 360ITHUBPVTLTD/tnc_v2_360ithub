@@ -223,7 +223,7 @@ def get_overview(batch=None, counsellor=None, collected_from=None, collected_to=
 		by_so = {r.sales_order: r for r in rows}
 		for x in receipts:
 			e = by_so.get(x.sales_order) or {}
-			x.update({"student": e.get("student"), "student_name": e.get("student_name"), "batch_name": e.get("batch_name") or e.get("batch"), "amount": flt(x.amount, 2)})
+			x.update({"student": e.get("student"), "student_name": e.get("student_name"), "biometric_id": e.get("biometric_id") or "", "batch_name": e.get("batch_name") or e.get("batch"), "amount": flt(x.amount, 2)})
 	collected = flt(sum(x.amount for x in receipts), 2)
 	# active enrolments the page cannot show: no fee order (imported with "fees outside system"), same filters as the page
 	cond, args = "", {}

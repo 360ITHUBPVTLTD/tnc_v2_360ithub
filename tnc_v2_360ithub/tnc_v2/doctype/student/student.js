@@ -112,7 +112,7 @@ frappe.ui.form.on("Student", {
 			else if (b.on_machine) { state = "warn"; note = __("on the machine{0} · no punch yet · enrol the face / finger under this number", [mname]); }
 			else { state = "warn"; note = __("no punch yet · enrol the face / finger at the machine under this number"); }
 			const html = `<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><span>${b.biometric_id ? __("Biometric ID") : `<b>${__("No Biometric ID yet")}</b>`}</span>
-				${b.biometric_id ? `<b style="font-size:22px;letter-spacing:.04em">${esc(b.biometric_id)}</b>` : ""}<span class="small">${note}</span></div>`;
+				${b.biometric_id ? `<b style="font-size:22px;letter-spacing:.04em">${esc(b.biometric_id)}</b>` : ""}${frm.doc.old_registration_no ? `<span class="small">(${__("old number {0}", [esc(frm.doc.old_registration_no)])})</span>` : ""}<span class="small">${note}</span></div>`;
 			const C = { ok: ["green-50", "#ecfdf5", "green-800", "#166534"], warn: ["yellow-50", "#fefce8", "yellow-800", "#854d0e"], bad: ["red-50", "#fef2f2", "red-700", "#b91c1c"] }[state];
 			frm.__bio_html = `<div style="padding:10px 14px;margin:-4px 0 8px;border-radius:8px;background:var(--${C[0]},${C[1]});color:var(--${C[2]},${C[3]})">${html}</div>`;
 			frm.events.paint_headline(frm);
