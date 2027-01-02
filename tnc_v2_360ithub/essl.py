@@ -242,6 +242,25 @@ def reblock_after_punch(student, punch_time, device_id=None):
 	_queue(student, "Block", _("Punched at {0} while on Fee Hold: block sent again.").format(frappe.format_value(get_datetime(punch_time), {"fieldtype": "Datetime"})))
 
 
+def block_unsent_holds():
+	"""Offline students on Fee Hold who have had no Block sent since the hold started get one Block - once.
+	Students already blocked for this hold are never sent another (TNC 2 Jan 2027: block once)."""
+	if not _settings().enabled:
+		return 0
+	n = 0
+	for e in frappe.get_all("Student Batch Enrollment", filters={"docstatus": 1, "fee_hold": 1, "status": ["in", ["Active", "On Hold"]]},
+			fields=["name", "student", "batch", "fee_hold_on"]):
+		if not is_offline(e.batch) or not (frappe.db.get_value("Student", e.student, "biometric_id") or "").strip():
+			continue
+		since = e.fee_hold_on or "2000-01-01"
+		if frappe.db.exists("eSSL Sync Log", {"student": e.student, "action": "Block", "status": ["in", ["Success", "Pending"]],
+				"creation": [">=", f"{since} 00:00:00"]}):
+			continue
+		_queue(e.student, "Block", _("Fee Hold on {0} ({1}): block sent once.").format(e.batch, e.name))
+		n += 1
+	return n
+
+
 def resync_holds():
 	"""After every Fee Hold check (04:00, 16:00): send the block again to every offline student on Fee Hold, and
 	the unblock again to anyone released since yesterday, one by one. If the machine lost a command (or a user

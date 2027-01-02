@@ -425,9 +425,6 @@ def on_punch(doc, method=None):
 		relabel_day(doc.student, date)
 	from tnc_v2_360ithub.admissions.fee_overview import on_held_punch
 	on_held_punch(doc.student, date)  # Fee Hold: front desk alert, whether or not a class is on today
-	# Fee Hold: the machine accepted the face although the student is blocked, so the block is sent again
-	from tnc_v2_360ithub.essl import reblock_after_punch
-	reblock_after_punch(doc.student, doc.punch_time, doc.device_id)
 	for b in batches_with_class(date):
 		if is_online(b) and not meet_ready(b, date):
 			continue
