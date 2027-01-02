@@ -161,31 +161,17 @@ frappe.pages["enquiry-overview"].on_page_load = function (wrapper) {
 		}
 		if (data) {
 			data.forEach(x => { x.biometric_num = cint(x.biometric_id); });
-			// skipped Biometric IDs (TNC 25 Dec): between the lowest and highest number in this list, every number that
-			// no student (any batch) and no staff member has. Newest gaps first, as those are the ones to chase.
-			const nums = data.map(x => x.biometric_num).filter(Boolean);
-			if (nums.length > 1 && title === __("Converted to admission")) {   // only on the Converted list (TNC 29 Dec)
+			// missing Biometric IDs (TNC 2 Jan 2027): in this batch's own number series (renewed students counted by the
+			// number they had in the batch), every number that no student and no staff member has. Listed plainly.
+			const nums = data.map(x => cint(x.series_no)).filter(Boolean);
+			if (nums.length > 1 && title === __("Converted to admission")) {
 				const taken = new Set((state.last && state.last.bio_taken) || []), lo = Math.min(...nums), hi = Math.max(...nums), gaps = [];
-				for (let n = hi - 1; n > lo; n--) if (!taken.has(n)) gaps.push(n);
-				// skipped numbers in blocks of 100, newest block first: each block says how many are missing;
-				// click a block to see its numbers
-				const blocks = [];
-				for (let b = Math.floor(hi / 100) * 100; b >= Math.floor(lo / 100) * 100; b -= 100) {
-					const from = Math.max(b, lo), to = Math.min(b + 99, hi);
-					blocks.push({ from, to, missing: gaps.filter(n => n >= from && n <= to) });
-				}
-				sub += `<div class="bio-gaps" style="background:${gaps.length ? "#fef3c7" : "#dcfce7"};border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:13px">`
-					+ `<b>${gaps.length ? __("Missing Biometric IDs: {0}", [gaps.length]) : __("No Biometric ID is missing.")}</b> <span class="text-muted">${__("numbers {0} to {1} · no student or staff has these · click a block to see the numbers", [lo, hi])}</span>`
-					+ `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${blocks.map((x, k) => `<button class="btn btn-xs ${x.missing.length ? "btn-default" : "btn-success"}" data-bio-block="${k}" ${x.missing.length ? "" : "disabled"} style="border-radius:12px">${x.from}–${x.to}: <b style="color:${x.missing.length ? "#b91c1c" : "inherit"}">${x.missing.length}</b> ${__("missing")}</button>`).join("")}</div>`
-					+ `<div data-bio-list style="display:none;margin-top:8px;padding:8px 10px;background:#fff;border-radius:6px;line-height:1.8"></div></div>`;
-				d.$wrapper.on("click", "[data-bio-block]", (e) => {
-					const x = blocks[cint($(e.currentTarget).attr("data-bio-block"))], $l = d.$wrapper.find("[data-bio-list]");
-					const same = $l.is(":visible") && $l.attr("data-open") === `${x.from}`;
-					d.$wrapper.find("[data-bio-block]").removeClass("btn-primary");
-					if (same) { $l.hide().attr("data-open", ""); return; }
-					$(e.currentTarget).addClass("btn-primary");
-					$l.attr("data-open", `${x.from}`).html(`<b>${__("Missing between {0} and {1}", [x.from, x.to])} (${x.missing.length}):</b> ${x.missing.join(", ")}`).show();
-				});
+				for (let n = lo + 1; n < hi; n++) if (!taken.has(n)) gaps.push(n);
+				sub += `<div style="background:${gaps.length ? "#fef3c7" : "#dcfce7"};border-radius:8px;padding:10px 14px;margin-bottom:10px;font-size:13px">`
+					+ (gaps.length
+						? `<b>${__("Missing Biometric IDs: {0}", [gaps.length])}</b> <span class="text-muted">(${__("numbers {0} to {1} that no student has", [lo, hi])})</span><div style="margin-top:4px;font-size:14px;font-weight:600;color:#92400e">${gaps.join(", ")}</div>`
+						: `<b>${__("No Biometric ID is missing")}</b> <span class="text-muted">(${__("numbers {0} to {1}", [lo, hi])})</span>`)
+					+ `</div>`;
 			}
 			sub += `<div class="enq-pop-tools"><input type="search" data-pop-q placeholder="${__("Search by mobile number, name, counsellor, notes")}"><small class="text-muted"><span data-pop-count>${data.length}</span> ${__("shown · click a column heading to sort")}</small></div>`;
 			d.$wrapper.on("input", "[data-pop-q]", (e) => { view.q = ($(e.currentTarget).val() || "").toLowerCase(); redraw(); });

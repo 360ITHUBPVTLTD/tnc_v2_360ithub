@@ -99,6 +99,8 @@ def _log(channel, status, user=None, mobile=None, message=None, ref_doctype=None
 
 def whatsapp_available():
 	"""(ok, reason). ok is True only when a provider is configured, installed and usable."""
+	if frappe.flags.tnc_import:
+		return False, "Office-register import running: no messages are sent"
 	s = settings()
 	if s.whatsapp_provider != "Webtoolex":
 		return False, "WhatsApp provider is Disabled in TNC Settings"
@@ -202,6 +204,8 @@ def send_whatsapp_file_to_mobile(mobile, message, file_link, instance_name=None,
 
 def queue_whatsapp(user, message, ref_doctype=None, ref_name=None):
 	"""Enqueue send_whatsapp after the current transaction commits."""
+	if frappe.flags.tnc_import:
+		return  # office-register import: nothing is queued either
 	frappe.enqueue(
 		"tnc_v2_360ithub.notifications.send_whatsapp",
 		queue="short",
