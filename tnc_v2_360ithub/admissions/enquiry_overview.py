@@ -112,6 +112,14 @@ def get_overview(batch=None, counsellor=None, from_date=None, to_date=None):
 			fields=["name", "biometric_id"] + (["old_registration_no"] if has_old else [])):
 		bio_of[s.name] = s.biometric_id
 		old_of[s.name] = (s.get("old_registration_no") or "").strip()
+	# the number each student has in each batch's own series, for the missing-number check (TNC 2 Jan 2027):
+	# in a completed batch a student who later got a new Biometric ID is counted by the old number; in a running
+	# batch a student who came from a completed batch (renewed, old-series number) is left out of its series
+	completed = set(frappe.get_all("Student Batch", filters={"status": "Completed"}, pluck="name"))
+	renewed = {(r.student, r.batch) for r in frappe.db.sql("""select e.student, e.batch from `tabStudent Batch Enrollment` e
+		where e.docstatus = 1 and e.student in %(s)s and exists (select 1 from `tabStudent Batch Enrollment` o where o.student = e.student
+		and o.docstatus = 1 and o.status = 'Completed' and o.batch != e.batch and o.batch in %(c)s)""",
+		{"s": [e.student for e in enquiries if e.student] or [""], "c": list(completed) or [""]}, as_dict=True)}
 	rows = []
 	for e in enquiries:
 		f = by_enq.get(e.name, {"done": 0, "open": 0, "last_on": None, "last_notes": None, "next_on": None, "open_name": None, "open_notes": None})
@@ -127,6 +135,8 @@ def get_overview(batch=None, counsellor=None, from_date=None, to_date=None):
 			"converted_on": e.converted_on, "lost_reason": e.lost_reason, "student": e.student,
 			"biometric_id": (bio_of.get(e.student) or "").strip() if e.student else "",
 			"old_registration_no": old_of.get(e.student, "") if e.student else "",
+			"series_no": (old_of.get(e.student) or (bio_of.get(e.student) or "").strip()) if e.batch_interested in completed
+				else ("" if (e.student, e.batch_interested) in renewed else (bio_of.get(e.student) or "").strip()) if e.student else "",
 			"followups_done": f["done"], "followups_open": f["open"], "last_followup_on": f["last_on"], "last_followup_notes": f["last_notes"],
 			"next_followup_on": nxt, "next_followup": f["open_name"], "next_followup_notes": f["open_notes"], "due": due,
 			"demo_attended": dm["attended"] > 0 or e.status == "Demo Attended", "demos": dm["scheduled"],

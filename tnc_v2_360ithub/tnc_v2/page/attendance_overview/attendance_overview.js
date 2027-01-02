@@ -242,11 +242,20 @@ frappe.pages["attendance-overview"].on_page_load = function (wrapper) {
 					], (v) => frappe.call({ method: "tnc_v2_360ithub.attendance.punches.add_manual", args: { student, punch_time: v.punch_time, direction: v.direction }, freeze: true }).then(() => { frappe.show_alert({ message: __("Punch added"), indicator: "green" }); load(); }),
 					__("Add the missing {0} punch for {1}", [dir, $b.attr("data-name")]), __("Add punch"));
 				});
+				// the "not yet out" line inside the Checked OUT card opens its own list (the card itself opens Checked OUT)
+				$body.find("[data-notout]").on("click", (e) => { e.stopPropagation(); $body.find("[data-pop='tout']").data("notout", 1).trigger("click"); });
 				$body.find("[data-pop]").on("click", (e) => {
-					const which = $(e.currentTarget).attr("data-pop");
+					let which = $(e.currentTarget).attr("data-pop");
+					if (which === "tout" && $(e.currentTarget).data("notout")) { $(e.currentTarget).removeData("notout"); which = "notout"; }
 					if (which === "days") popTable(__("Class days"), [__("Date"), __("Subject"), __("Teacher"), __("Time"), __("Attendance")],
 						(d.class_days_detail || []).flatMap(x => x.classes.length ? x.classes.map((c, i) => `<tr>${i === 0 ? `<td rowspan="${x.classes.length}"><b style="white-space:nowrap">${frappe.datetime.str_to_user(x.date)}</b><br><small class="text-muted">${x.present}/${x.total} ${__("came")}</small></td>` : ""}<td>${esc(c.subject || "")}${c.chapter ? `<br><span class="chap">${esc(c.chapter)}</span>` : ""}</td><td class="nw">${esc(c.teacher_name || "")}</td><td class="nw">${hhmm(c.from_time)} – ${hhmm(c.to_time)}</td><td style="white-space:nowrap"><span style="color:#15803d;font-weight:700">${c.present} ${__("present")}</span>${c.partial ? ` · <span style="color:#b45309;font-weight:700">${c.partial} ${__("partial")}</span>` : ""} · <span style="color:#b91c1c;font-weight:700">${c.absent} ${__("absent")}</span></td></tr>`)
 							: [`<tr><td><b>${frappe.datetime.str_to_user(x.date)}</b></td><td colspan="3" class="text-muted">${__("day only, no class times")}</td><td>${x.present}/${x.total} ${__("came")}</td></tr>`]), true);
+					if (which === "notout") {
+						const rows = (d.today.rows || []).filter(r => r.in_time && !r.out_time), many = d.today.from_date !== d.today.to_date;
+						popTable(d.today.is_today ? __("In and not yet out") : __("IN without OUT"), [__("Biometric ID"), ...(many ? [__("Date")] : []), __("Student"), __("Mobile"), __("IN"), __("Punches")],
+							rows.map(r => `<tr><td class="nw"><b>${esc(r.biometric_id || "—")}</b></td>${many ? `<td class="nw">${frappe.datetime.str_to_user(r.date)}</td>` : ""}<td><a href="/app/student/${esc(r.student)}">${esc(r.student_name || r.student)}</a></td><td class="nw">${r.mobile ? `<a href="tel:${esc(r.mobile)}">${esc(r.mobile)}</a>` : "—"}</td><td class="nw">${hhmm(r.in_time)}</td><td>${r.punches}</td></tr>`));
+						return;
+					}
 					if (which === "tin" || which === "tout") { const rows = (d.today.rows || []).filter(r => which === "tin" ? r.in_time : r.out_time), many = d.today.from_date !== d.today.to_date;
 						popTable(punchLabel(d.today, which === "tin" ? "IN" : "OUT"), [__("Biometric ID"), ...(many ? [__("Date")] : []), __("Student"), __("Mobile"), __("IN"), __("OUT"), __("Punches")],
 							rows.map(r => `<tr><td class="nw"><b>${esc(r.biometric_id || "—")}</b></td>${many ? `<td class="nw">${frappe.datetime.str_to_user(r.date)}</td>` : ""}<td><a href="/app/student/${esc(r.student)}">${esc(r.student_name || r.student)}</a></td><td class="nw">${r.mobile ? `<a href="tel:${esc(r.mobile)}">${esc(r.mobile)}</a>` : "—"}</td><td class="nw">${hhmm(r.in_time) || `<span style="color:#b45309">${__("no IN")}</span>`}</td><td class="nw">${hhmm(r.out_time) || `<span style="color:#b45309">${d.today.is_today ? __("not yet") : __("no OUT")}</span>`}</td><td>${r.punches}</td></tr>`)); }
@@ -303,7 +312,7 @@ frappe.pages["attendance-overview"].on_page_load = function (wrapper) {
 			</div>
 			${d.today ? `<div class="kpis" style="grid-template-columns: repeat(auto-fit, minmax(240px, 1fr))">
 				${kpi(d.today.in, punchLabel(d.today, "IN") + `<br><small>${d.today.is_today ? __("punched in on {0} · live from the machine", [frappe.datetime.str_to_user(d.today.date)]) : d.today.from_date === d.today.to_date ? __("from the machine") : __("student-days · from the machine")}</small>`, d.today.in ? "good" : "info", "clock", "tin")}
-				${kpi(d.today.out, punchLabel(d.today, "OUT") + `<br><small>${d.today.is_today ? __("{0} in and not yet out", [d.today.inside]) : __("{0} IN without OUT", [d.today.inside])}</small>`, "info", "check", "tout")}
+				${kpi(d.today.out, punchLabel(d.today, "OUT") + `<br><small>${d.today.inside ? `<a data-notout style="color:#b45309;font-weight:600;text-decoration:underline;cursor:pointer">${d.today.is_today ? __("{0} in and not yet out", [d.today.inside]) : __("{0} IN without OUT", [d.today.inside])} →</a>` : (d.today.is_today ? __("everyone who came in has punched out") : __("no IN without OUT"))}</small>`, "info", "check", "tout")}
 			</div>` : ""}
 			<div class="grid3">
 				<div class="card"><h6>${__("Students present, by class day")}</h6><div id="c-trend" class="chart"></div></div>

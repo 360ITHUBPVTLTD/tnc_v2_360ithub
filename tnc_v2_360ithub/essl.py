@@ -80,8 +80,8 @@ def _queue(student, action, reason, code=None):
 	"""Log the wish and send it in the background after commit. Returns the log name, or None when off.
 	`code`: the number to act on when it is not the student's current one (Remove of an old number)."""
 	s = _settings()
-	if not s.enabled:
-		return None
+	if not s.enabled or frappe.flags.tnc_import:
+		return None  # switched off, or the office-register import is running (nothing goes to the machine)
 	code = (code or frappe.db.get_value("Student", student, "biometric_id") or "").strip()
 	log = frappe.get_doc({"doctype": "eSSL Sync Log", "student": student, "employee_code": code, "action": action, "reason": reason, "status": "Pending"})
 	# testing: the list may name Biometric IDs or Student IDs; everyone else is skipped

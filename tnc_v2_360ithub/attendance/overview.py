@@ -135,6 +135,13 @@ def batch_overview(batch, from_date, to_date):
 	daily = [{"date": k, "pct": round(v["present"] / v["total"] * 100) if v["total"] else 0, "present": v["present"], "total": v["total"]} for k, v in sorted(per_day.items())]
 	status_counts = {k: sum(1 for d in days if d.status == k) for k in ("Present", "Late", "Partial", "Absent", "Leave")}
 	one = [d for d in days if (d.note or "").startswith(("In only", "Out only"))]
+	# the saved day is refreshed by a punch only when the batch has a class that day; check the machine's own
+	# punches too, so a student who has punched out since is not shown as "no OUT" (TNC 31 Dec 2026)
+	if one:
+		cnt = {(r.student, str(r.d)): r.n for r in frappe.db.sql("""select student, date(punch_time) d, count(*) n from `tabStudent Punch Log`
+			where student in %(s)s and date(punch_time) in %(d)s and ifnull(device_id, '') not like 'MEET:%%'
+			group by student, date(punch_time)""", {"s": list({d.student for d in one}), "d": list({str(d.date) for d in one})}, as_dict=True)}
+		one = [d for d in one if cnt.get((d.student, str(d.date)), 0) < 2]
 	# the student's mobile, so the office can call from the table (TNC, 3 Dec 2026)
 	mobiles = dict(frappe.get_all("Student", filters={"name": ["in", list({d.student for d in one}) or [""]]}, fields=["name", "mobile"], as_list=True))
 	sbio = _bio_map({d.student for d in one})
