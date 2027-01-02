@@ -188,13 +188,19 @@ def today_punches(batch, from_date=None, to_date=None):
 		{"students": students, "start": f"{start} 00:00:00", "end": f"{end} 23:59:59"}, as_dict=True)
 	mobiles = dict(frappe.get_all("Student", filters={"name": ["in", list({r.student for r in rows}) or [""]]}, fields=["name", "mobile"], as_list=True))
 	tbio = _bio_map({r.student for r in rows})
+	# Fee Hold (TNC 2 Jan 2027): the machine still lets them in, but their punch is not counted as attendance -
+	# the lists mark them, and the "not yet out" figure counts them separately so it matches the One punch table
+	held = set(frappe.get_all("Student Batch Enrollment", filters={"batch": batch, "docstatus": 1, "status": ["in", ["Active", "On Hold"]],
+		"fee_hold": 1, "student": ["in", list({r.student for r in rows}) or [""]]}, pluck="student"))
 	for r in rows:
 		r.mobile = mobiles.get(r.student)
 		r.biometric_id = tbio.get(r.student) or ""
+		r.fee_hold = 1 if r.student in held else 0
 		r.date = str(r.date)
 		r.in_time, r.out_time = (str(r.in_time)[11:19] if r.in_time else None), (str(r.out_time)[11:19] if r.out_time else None)
 	return dict(empty, **{"in": sum(1 for r in rows if r.in_time), "out": sum(1 for r in rows if r.out_time),
-		"inside": sum(1 for r in rows if r.in_time and not r.out_time), "rows": rows})
+		"inside": sum(1 for r in rows if r.in_time and not r.out_time),
+		"inside_held": sum(1 for r in rows if r.in_time and not r.out_time and r.fee_hold), "rows": rows})
 
 
 def _bio_map(students):
